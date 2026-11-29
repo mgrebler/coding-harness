@@ -37,6 +37,10 @@ def bind(spec_dir: Path, stage: str) -> None:
     step("starting")
 
 
+def bound_spec_dir() -> Path | None:
+    return _bound[0] if _bound else None
+
+
 def step(label: str, iteration: int | None = None, max_iterations: int | None = None) -> None:
     """Record that the bound stage is now on step label. A no-op when unbound,
     and never raises: a missed status update must not break a pipeline run."""

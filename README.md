@@ -963,6 +963,100 @@ Each stage appends one JSON line per step change to `specs/NNN-feature/pipeline-
 
 `install.sh` sets this as the project's `statusLine` in `.claude/settings.json`, but only if the project has no `statusLine` of its own. A project-level `statusLine` takes precedence over a personal one in `~/.claude/settings.json`. To keep your own status line, set `statusLine` in the project's settings (or `.claude/settings.local.json`) and `install.sh` leaves it alone.
 
+## Token Usage Report
+
+`.claude/agents/usage_report.py` reports a feature's token usage by stage, step, agent and model. It covers the harness's Claude sessions, your interactive Claude Code sessions on the feature, and hosted (Ollama or OpenAI-compatible) critic and generation calls. Run it from the repo root:
+
+```bash
+python .claude/agents/usage_report.py                          # current branch's feature, printed
+python .claude/agents/usage_report.py --feature 016-my-feature # another feature (its branch has the same name)
+python .claude/agents/usage_report.py --post                   # also add or update the comment on its PR
+python .claude/agents/usage_report.py --html usage.html        # explorable page for every feature under specs/
+```
+
+It reads Claude Code's own session transcripts and the harness's logs, so it needs nothing set up in advance. Run it on the machine or container where the work happened, because transcripts are stored per machine (`~/.claude/projects/`, or `$CLAUDE_CONFIG_DIR/projects/`).
+
+### Going forward
+
+Nothing to set up. The harness logs hosted calls as they happen, and `/ch-6-validate-auto` adds or updates the usage comment on the PR after every report. Any work after that, such as settling BLOCKED scenarios by hand, isn't on the PR yet, so run `--post` once more before merging:
+
+```bash
+python .claude/agents/usage_report.py --post
+```
+
+The comment carries a hidden marker, so later runs update it in place rather than adding another. Projects without ch-6 run the same command once the PR is open.
+
+### Past features
+
+Claude usage can be reported for any feature whose transcripts are still on the machine. Claude Code deletes transcripts after `cleanupPeriodDays`, 30 days by default, so do this soon. Each run saves the responses it found to `specs/NNN-feature/usage-claude.jsonl`, so a feature's numbers survive later cleanups.
+
+1. Reinstall the harness first, so the `usage*.jsonl` files it writes are gitignored.
+2. Report every feature into a folder outside the repo:
+
+   ```bash
+   mkdir -p /tmp/usage
+   for dir in specs/*/; do
+     feature=$(basename "$dir")
+     python .claude/agents/usage_report.py --feature "$feature" > "/tmp/usage/$feature.md"
+   done
+   ```
+
+3. Optionally, run `--post` per feature to put the report on its PR.
+
+Or skip the per-feature files and write one page covering them all (see [Exploring usage across features](#exploring-usage-across-features)).
+
+What a past feature's report can and can't show:
+
+- **Claude usage:** complete, while the transcripts are on this machine. A feature that started before the oldest remaining transcript is missing its early work.
+- **Stage and step:** only if `specs/NNN-feature/pipeline-status.log` still exists. It's gitignored, so it survives only in the checkout that ran the pipeline. Without it, each harness session's stage comes from the agent it ran (`plan-agent` is plan, `impl-agent` implement, a session with no subagent is ch-6's validate), with no step. Interactive work takes the stage of the latest harness session before it.
+- **Hosted calls:** not shown. They're logged only from this version of the harness on.
+
+### Exploring usage across features
+
+`--html FILE` writes a single page covering every feature under `specs/`, or only `--feature`'s. It reads each feature as the markdown report does, so a big project takes a few seconds per feature. Open the file in a browser; it needs no server, and only fonts load from the web. Keep it outside the repo, or delete it after use: it's a snapshot, not something to commit.
+
+```bash
+python .claude/agents/usage_report.py --html /tmp/usage.html
+```
+
+On the page:
+
+- **Totals** for whatever is selected: input-equivalent tokens, the average per feature, output, cache reads, and the split between harness and interactive work.
+- **Measure:** input-equivalent (the default), output, cache reads, cache writes, fresh input, or responses.
+- **Group by, then by:** stage, step, agent, model, source, feature or project. Click a group row to fold it, and a column heading to sort.
+- **Filters:** toggle sources, models and stages on or off. "Only features with a step log", on whenever any feature has one, keeps stage comparisons to features whose stages are exact.
+- **By feature:** one bar per feature, coloured by source. Click a bar to filter everything to that feature.
+
+### Reading the report
+
+The report has three tables: by stage, by step and agent (folded on the PR), and by model. Every row names its model.
+
+The step is the one logged in `pipeline-status.log`, e.g. `generating plan`, `plan critic`, `architecture review` or `revising (plan critic)`. The agent is one of:
+
+| Agent | Meaning | Source |
+|---|---|---|
+| `plan-agent`, `plan-critic-reconcile`, `impl-agent`, ... | the harness subagent that did the work | transcripts (entrypoint `sdk-py`), with the subagent type Claude Code records beside each one |
+| `harness` | a harness session without a subagent, i.e. ch-6's agents, which the step names (`validating`, `probing`, `describing PR`, `drafting fixtures`) | transcripts |
+| `plan:glm (hosted)`, `tasks generation (hosted)`, ... | a hosted critic or generation call | `specs/NNN-feature/usage.jsonl` |
+| `interactive`, `interactive: <type>` | your Claude Code sessions, and their subagents | transcripts (any other entrypoint) |
+
+Fresh input, cache writes, cache reads and output are separate columns. Cache reads cost about a tenth of fresh input and would otherwise dominate the totals. There is no cost column, because on a Claude subscription the transcripts carry no cost.
+
+### How work is assigned to a feature and a stage
+
+- **Feature:** every response on the feature's branch counts. So does, in any session that reaches the branch, everything from that session's last `/ch-specify` or `/ch-specify-from-issue` onward, because that command runs before the branch exists.
+- **Stage and step:** each response gets the stage and step of the latest `pipeline-status.log` entry at or before it, or, before the first (the log is missing or was cleared after an earlier run), the stage of the latest harness session going by its agent. Before any harness work it's `specify`; a session whose agent names no stage is `unknown`.
+  - A harness session keeps the step it started in, even if its last turns land after the next step is logged.
+  - Interactive work counts toward the step that was running, or the one it last stopped at. For example, fixing an escalation shows under that stage's `escalated` step.
+  - Interactive work after the harness's last activity, such as PR review, CI fixes or live checks, goes under a final `after pipeline` stage. If the pipeline stopped on an escalation or a usage limit, that work stays with the step that stopped. Without a step log, it moves only when the last harness session was docs or validate.
+
+### Limits
+
+- Hosted calls are counted only when the provider returns token counts. OpenAI-compatible requests ask for them with `stream_options.include_usage`.
+- `after pipeline` includes anything done on the branch afterwards, even work unrelated to the feature.
+- The transcript format is internal to Claude Code. Fields the parser doesn't recognise are skipped, not fatal.
+- Both `usage*.jsonl` files are gitignored: a committed copy would be out of date as soon as more work happened.
+
 ## What This Repo Contains
 
 The `speckit-*` skills (including the `speckit-git-*` git extension) and the five templates in `.specify/templates/` come from upstream [SpecKit](https://github.com/github/spec-kit). Everything else — the `ch-*` skills and agents, the critic loop pattern, the principle docs beyond `constitution.md` (`architecture.md`, `architecture-principles.md`, `code-quality-principles.md`, `test-principles.md`, `documentation-principles.md`, `product-context.md`), and the `docs/` output of the documentation stage — is coding-harness's own addition.

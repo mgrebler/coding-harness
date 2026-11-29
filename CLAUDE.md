@@ -89,6 +89,7 @@ No comments that merely restate what the code already says — rely on naming an
 | Feature specs/plans/tasks | `specs/NNN-feature/{spec,plan,tasks}.md` |
 | Critic results | `specs/NNN-feature/*-result-N.json` |
 | Constitution | `.specify/memory/constitution.md` |
+| Token usage (gitignored; reported by `.claude/agents/usage_report.py`) | `specs/NNN-feature/usage.jsonl`, `usage-claude.jsonl` |
 
 ### TDD Enforcement
 

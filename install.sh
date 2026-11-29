@@ -198,6 +198,11 @@ __pycache__/
 # Live step-by-step progress for the status line, rewritten on every run
 specs/*/pipeline-status.log
 
+# Token usage: hosted-model calls, and the Claude messages a usage report has
+# seen (kept because Claude Code deletes old transcripts); reported on the PR
+specs/*/usage.jsonl
+specs/*/usage-claude.jsonl
+
 # Per-feature record of hosted critics whose endpoint stopped answering
 specs/*/.critic-health.json
 

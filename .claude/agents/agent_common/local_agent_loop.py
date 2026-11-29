@@ -26,7 +26,7 @@ from pathlib import Path
 
 from claude_agent_sdk import AgentDefinition, query
 
-from agent_common import console, local_tools, ollama
+from agent_common import console, local_tools, ollama, pipeline_status, usage
 from agent_common.driving_agent import NO_RECURSION_NOTICE, driving_agent_options
 
 AUTHORING_TOOLS = ["Read", "Write", "Edit", "Bash", "Glob", "Grep"]
@@ -211,6 +211,7 @@ async def run_generation(
         config = None
     if config is not None:
         log(f"Using local LLM ({config['model']}) for {stage} generation...")
+        usage.bind(pipeline_status.bound_spec_dir(), f"{stage} generation")
         try:
             await run_local_agent_loop(log, system_prompt, user_prompt, config)
         except Exception as e:
