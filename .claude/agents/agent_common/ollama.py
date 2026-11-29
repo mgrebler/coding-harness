@@ -16,7 +16,15 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from agent_common import console, critic_reconcile, files, git, openai_compatible, resume_state
+from agent_common import (
+    console,
+    critic_reconcile,
+    files,
+    git,
+    openai_compatible,
+    resume_state,
+    usage,
+)
 
 _FULL_GPU_OFFLOAD = 999  # sentinel > any real model's layer count; llama.cpp clamps to actual max
 _ALLOWED_URL_SCHEMES = ("http://", "https://")
@@ -725,11 +733,20 @@ def _build_chat_request(prompt: str, config: dict) -> urllib.request.Request:
     )
 
 
+def _record_usage(config: dict | None, response: dict) -> None:
+    if config is not None:
+        usage.record(config, response.get("prompt_eval_count"), response.get("eval_count"))
+
+
 def _stream_chat_response(
-    req: urllib.request.Request, progress_fn=None, progress_interval: int = 250
+    req: urllib.request.Request,
+    progress_fn=None,
+    progress_interval: int = 250,
+    config: dict | None = None,
 ) -> str:
     """Consume a streaming /api/chat response, invoking progress_fn(token_count,
-    elapsed_s) every progress_interval content tokens for logging heartbeats."""
+    elapsed_s) every progress_interval content tokens for logging heartbeats.
+    With config, the final chunk's token counts go to the usage log."""
     content_parts = []
     token_count = 0
     thinking_count = 0
@@ -743,6 +760,7 @@ def _stream_chat_response(
             try:
                 chunk = json.loads(line)
                 if chunk.get("done"):
+                    _record_usage(config, chunk)
                     break
                 msg = chunk.get("message", {})
                 thinking = msg.get("thinking", "")
@@ -809,7 +827,7 @@ def call_local_llm(
             config.get("num_gpu"),
         )
 
-    result = _stream_chat_response(req, progress_fn, progress_interval)
+    result = _stream_chat_response(req, progress_fn, progress_interval, config=config)
 
     _log_vram_state(config["ollama_url"], config["model"])
 
@@ -956,6 +974,7 @@ def call_local_llm_turn(messages: list[dict], config: dict, tools: list[dict]) -
         data = json.loads(resp.read())
 
     _log_vram_state(config["ollama_url"], config["model"])
+    _record_usage(config, data)
 
     return _parse_ollama_chat_message(data.get("message", {}))
 
@@ -1166,6 +1185,7 @@ def run_local_critic_cli(
 
     feature = args.feature or git.get_feature_from_branch(critic_type)
     spec_dir = Path(f"specs/{feature}")
+    usage.bind(spec_dir, label)
     iteration = (
         args.iteration
         if args.iteration is not None

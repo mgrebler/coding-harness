@@ -1,0 +1,492 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Harness Token Usage</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: a working ledger. Summary strip, then controls, a per-feature strip chart, and one grouped table with subtotals. */
+:root {
+  --bg: #f4f5f3;
+  --surface: #ffffff;
+  --fg: #1c2220;
+  --muted: #5b6561;
+  --line: #dbe0dd;
+  --accent: #1f6f5c;
+  --harness: #1f6f5c;
+  --interactive: #b8701a;
+  --hosted: #5f55c4;
+  --row-hover: #eef2ef;
+  --chip-off: #e9ecea;
+  --font-display: "IBM Plex Sans Condensed", "Arial Narrow", sans-serif;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-data: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121614; --surface: #1a201d; --fg: #e3e8e5; --muted: #98a39e; --line: #2c3430;
+    --accent: #55b89d; --harness: #55b89d; --interactive: #e2a54b; --hosted: #9d90f2;
+    --row-hover: #212925; --chip-off: #242b28; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #121614; --surface: #1a201d; --fg: #e3e8e5; --muted: #98a39e; --line: #2c3430;
+  --accent: #55b89d; --harness: #55b89d; --interactive: #e2a54b; --hosted: #9d90f2;
+  --row-hover: #212925; --chip-off: #242b28; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 14px; line-height: 1.45;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 24px 48px;
+}
+main { max-width: 1180px; margin: 0 auto; display: grid; gap: 24px; }
+h1, h2 { font-family: var(--font-display); font-weight: 600; text-wrap: balance; margin: 0; }
+h1 { font-size: 1.9rem; letter-spacing: -0.01em; }
+h2 { font-size: 1.15rem; }
+.lede { color: var(--muted); max-width: 68ch; margin: 6px 0 0; }
+.num { font-family: var(--font-data); font-variant-numeric: tabular-nums; }
+.label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+
+.summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); }
+.tile { background: var(--surface); padding: 12px 14px; display: grid; gap: 2px; min-width: 0; }
+.tile .value { font-family: var(--font-data); font-size: 1.35rem; font-weight: 500; }
+.tile .sub { color: var(--muted); font-size: 0.8rem; }
+.split { display: flex; height: 6px; margin-top: 6px; background: var(--chip-off); }
+.split span { display: block; height: 100%; }
+
+.controls { display: grid; gap: 12px; }
+.control-row { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: end; }
+.field { display: grid; gap: 4px; }
+select, button { font: inherit; color: var(--fg); }
+select { background: var(--surface); border: 1px solid var(--line); padding: 5px 8px; border-radius: 4px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chips .label { margin-right: 4px; min-width: 52px; }
+.chip {
+  border: 1px solid var(--line); background: var(--surface); padding: 3px 9px; border-radius: 999px; cursor: pointer;
+  font-size: 0.82rem; display: inline-flex; gap: 6px; align-items: center;
+}
+.chip[aria-pressed="false"] { background: var(--chip-off); color: var(--muted); text-decoration: line-through; text-decoration-color: var(--muted); }
+.chip .swatch { width: 9px; height: 9px; border-radius: 2px; }
+.chip.clear { border-style: dashed; }
+button:focus-visible, select:focus-visible, .sortable:focus-visible, tr.group:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.toggle { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+.notice { color: var(--muted); font-size: 0.85rem; border-left: 3px solid var(--interactive); padding: 2px 0 2px 10px; }
+
+.panel { background: var(--surface); border: 1px solid var(--line); padding: 14px 16px; display: grid; gap: 10px; min-width: 0; }
+.panel-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: baseline; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 0.82rem; color: var(--muted); }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.chart-scroll { overflow-x: auto; }
+#chart text { fill: var(--muted); font-family: var(--font-data); font-size: 10px; }
+#chart .grid { stroke: var(--line); stroke-width: 1; }
+#chart .bar { cursor: pointer; }
+#chart .bar:hover rect { opacity: 0.8; }
+#chart .selected-mark { fill: var(--fg); }
+#chart .steps-dot { fill: var(--muted); }
+
+.table-scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+th, td { padding: 6px 10px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { font-weight: 500; color: var(--muted); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; position: sticky; top: 0; background: var(--surface); }
+td.n, th.n { text-align: right; font-family: var(--font-data); font-variant-numeric: tabular-nums; }
+.sortable { cursor: pointer; user-select: none; }
+.sortable[aria-sort="descending"]::after { content: " ↓"; }
+.sortable[aria-sort="ascending"]::after { content: " ↑"; }
+tr.group td { font-weight: 600; background: var(--bg); }
+tr.group { cursor: pointer; }
+tr.child td:first-child { padding-left: 26px; color: var(--muted); }
+tr.child td.key2 { font-weight: 400; }
+tbody tr:hover td { background: var(--row-hover); }
+tr.total td { font-weight: 600; border-top: 2px solid var(--fg); border-bottom: none; }
+.share { width: 160px; }
+.share-bar { display: flex; height: 8px; background: var(--chip-off); min-width: 120px; }
+.share-bar span { display: block; height: 100%; }
+.caret { display: inline-block; width: 1em; color: var(--muted); }
+
+.notes { color: var(--muted); font-size: 0.85rem; max-width: 80ch; display: grid; gap: 6px; }
+.notes p { margin: 0; }
+@media (prefers-reduced-motion: no-preference) { .share-bar span, .split span { transition: width 0.2s ease; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Harness Token Usage</h1>
+    <p class="lede" id="lede"></p>
+  </header>
+
+  <section class="summary" id="summary" aria-label="Totals for the current selection"></section>
+
+  <section class="controls" aria-label="Grouping and filters">
+    <div class="control-row">
+      <label class="field"><span class="label">Measure</span>
+        <select id="measure">
+          <option value="weighted">Input-equivalent (weighted)</option>
+          <option value="output">Output tokens</option>
+          <option value="cache_read">Cache reads</option>
+          <option value="cache_write">Cache writes</option>
+          <option value="input">Fresh input</option>
+          <option value="calls">Responses</option>
+        </select>
+      </label>
+      <label class="field"><span class="label">Group by</span><select id="dim1"></select></label>
+      <label class="field"><span class="label">Then by</span><select id="dim2"></select></label>
+      <label class="toggle"><input type="checkbox" id="steps-only"> Only features with a step log</label>
+    </div>
+    <div class="chips" id="filter-source"></div>
+    <div class="chips" id="filter-project"></div>
+    <div class="chips" id="filter-model"></div>
+    <div class="chips" id="filter-stage"></div>
+    <div class="chips" id="filter-active" hidden></div>
+    <p class="notice" id="stage-notice" hidden></p>
+  </section>
+
+  <section class="panel" aria-labelledby="chart-title">
+    <div class="panel-head">
+      <h2 id="chart-title">By feature</h2>
+      <div class="legend" id="legend"></div>
+    </div>
+    <div class="chart-scroll"><svg id="chart" role="img" aria-label="Usage per feature, stacked by source"></svg></div>
+    <p class="label" style="margin:0">Click a bar to filter to that feature. A dot under a bar marks a feature with a step log.</p>
+  </section>
+
+  <section class="panel" aria-labelledby="table-title">
+    <div class="panel-head">
+      <h2 id="table-title">Breakdown</h2>
+      <span class="label">Click a group row to fold it, click a column to sort</span>
+    </div>
+    <div class="table-scroll"><table id="table"></table></div>
+  </section>
+
+  <section class="notes" aria-label="How these numbers were made">
+    <p><strong>Input-equivalent</strong> weights each token type by its relative API price: fresh input 1, cache write 2 (one-hour cache), cache read 0.1, output 5. It's a rough guide to how much of a usage limit something used, not a bill.</p>
+    <p><strong>Claude</strong> numbers come from Claude Code's session transcripts: <em>harness</em> is every <code>ch-*-auto</code> session and its subagents, <em>interactive</em> is your own sessions on the feature, from its <code>/ch-specify</code> onward. <strong>Hosted</strong> critic and generation calls come from each feature's <code>usage.jsonl</code>, which the harness writes as it makes them, so features from before it existed have none.</p>
+    <p><strong>Stages and steps</strong> come from each feature's <code>pipeline-status.log</code>. Where a feature has lost its log, or an earlier run's log was cleared, each harness session's stage comes from the agent it ran (a session with no subagent is ch-6's validate) and has no step; your work takes the stage of the latest harness session before it. <em>Specify</em> is your work before the harness first ran, and <em>unknown</em> a session whose agent names no stage. <em>After pipeline</em> is your work once the harness finished, such as PR review, CI fixes and live checks, and can include unrelated work on the same branch.</p>
+  </section>
+</main>
+
+<script type="application/json" id="usage-data">__USAGE_DATA__</script>
+<script>
+(() => {
+  const data = JSON.parse(document.getElementById("usage-data").textContent);
+  const TOKEN_FIELDS = ["input", "cache_write", "cache_read", "output"];
+  const STAGES = ["specify", "plan", "tasks", "test", "implement", "docs", "validate", "after pipeline", "unknown"];
+  const SOURCES = ["harness", "interactive", "hosted"];
+  const DIMS = { stage: "Stage", step: "Step", agent: "Agent", model: "Model", source: "Source", feature: "Feature", project: "Project" };
+  const MEASURES = { weighted: "Input-equiv.", output: "Output", cache_read: "Cache read", cache_write: "Cache write", input: "Input", calls: "Responses" };
+  const withSteps = new Set(data.features_with_steps);
+
+  const rows = data.rows.map((r) => {
+    const row = Object.fromEntries(data.columns.map((c, i) => [c, r[i]]));
+    row.step = row.step || "—";
+    row.weighted = row.input + 2 * row.cache_write + 0.1 * row.cache_read + 5 * row.output;
+    row.hasSteps = withSteps.has(`${row.project}/${row.feature}`);
+    return row;
+  });
+  const featureOrder = [...new Map(rows.map((r) => [`${r.project}/${r.feature}`, r])).values()]
+    .sort((a, b) => a.project.localeCompare(b.project) || a.feature.localeCompare(b.feature))
+    .map((r) => ({ key: `${r.project}/${r.feature}`, project: r.project, feature: r.feature, hasSteps: r.hasSteps }));
+  const distinct = (dim) => [...new Set(rows.map((r) => r[dim]))];
+
+  const state = {
+    measure: "weighted",
+    dim1: "stage",
+    dim2: "agent",
+    stepsOnly: withSteps.size > 0,
+    off: { source: new Set(), project: new Set(), model: new Set(), stage: new Set() },
+    feature: null,
+    folded: new Set(),
+    sort: null,
+  };
+
+  const fmt = (n) => {
+    const a = Math.abs(n);
+    if (a >= 1e9) return (n / 1e9).toFixed(2) + "B";
+    if (a >= 1e6) return (n / 1e6).toFixed(a >= 1e8 ? 0 : 1) + "M";
+    if (a >= 1e4) return Math.round(n / 1e3) + "k";
+    if (a >= 1e3) return (n / 1e3).toFixed(1) + "k";
+    return String(Math.round(n));
+  };
+  const pct = (part, whole) => (whole ? Math.round((100 * part) / whole) + "%" : "–");
+  const el = (tag, attrs = {}, ...kids) => {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === "class") node.className = v;
+      else if (k === "text") node.textContent = v;
+      else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+      else node.setAttribute(k, v);
+    }
+    node.append(...kids);
+    return node;
+  };
+  const sourceColor = (s) => `var(--${s})`;
+
+  function filtered({ ignoreFeature = false } = {}) {
+    return rows.filter((r) =>
+      (!state.stepsOnly || r.hasSteps) &&
+      !state.off.source.has(r.source) && !state.off.project.has(r.project) &&
+      !state.off.model.has(r.model) && !state.off.stage.has(r.stage) &&
+      (ignoreFeature || !state.feature || `${r.project}/${r.feature}` === state.feature));
+  }
+
+  function totals(list) {
+    const t = { calls: 0, weighted: 0, input: 0, cache_write: 0, cache_read: 0, output: 0, bySource: {} };
+    for (const r of list) {
+      for (const f of ["calls", "weighted", ...TOKEN_FIELDS]) t[f] += r[f];
+      t.bySource[r.source] = (t.bySource[r.source] || 0) + r[state.measure];
+    }
+    return t;
+  }
+
+  function splitBar(bySource, whole, scaleTo) {
+    const bar = el("div", { class: "share-bar", role: "img" });
+    const parts = [];
+    for (const s of SOURCES) {
+      const v = bySource[s] || 0;
+      if (!v) continue;
+      parts.push(`${s} ${fmt(v)}`);
+      bar.append(el("span", { style: `width:${(100 * v) / scaleTo}%;background:${sourceColor(s)}` }));
+    }
+    bar.setAttribute("aria-label", parts.join(", ") || "none");
+    bar.title = parts.join(" · ");
+    return bar;
+  }
+
+  function renderSummary(list) {
+    const t = totals(list);
+    const features = new Set(list.map((r) => `${r.project}/${r.feature}`)).size;
+    const weightedBySource = {};
+    for (const r of list) weightedBySource[r.source] = (weightedBySource[r.source] || 0) + r.weighted;
+    const tiles = [
+      ["Input-equivalent", fmt(t.weighted), `${features} feature${features === 1 ? "" : "s"}`],
+      ["Per feature", fmt(features ? t.weighted / features : 0), "average, input-equivalent"],
+      ["Output", fmt(t.output), `${fmt(t.calls)} responses`],
+      ["Cache reads", fmt(t.cache_read), `${fmt(t.cache_write)} written`],
+      ["Harness / interactive", `${pct(weightedBySource.harness || 0, t.weighted)} / ${pct(weightedBySource.interactive || 0, t.weighted)}`, "share of input-equivalent"],
+    ];
+    const box = document.getElementById("summary");
+    box.replaceChildren(...tiles.map(([label, value, sub], i) => {
+      const tile = el("div", { class: "tile" }, el("span", { class: "label", text: label }), el("span", { class: "value", text: value }), el("span", { class: "sub", text: sub }));
+      if (i === 4) {
+        const split = el("div", { class: "split" });
+        for (const s of SOURCES) if (weightedBySource[s]) split.append(el("span", { style: `width:${(100 * weightedBySource[s]) / t.weighted}%;background:${sourceColor(s)}` }));
+        tile.append(split);
+      }
+      return tile;
+    }));
+  }
+
+  function chipGroup(id, label, dim, values, colorOf) {
+    const box = document.getElementById(id);
+    box.replaceChildren(el("span", { class: "label", text: label }), ...values.map((v) => {
+      const chip = el("button", { class: "chip", type: "button", "aria-pressed": String(!state.off[dim].has(v)),
+        onclick: () => { state.off[dim].has(v) ? state.off[dim].delete(v) : state.off[dim].add(v); render(); } });
+      if (colorOf) chip.append(el("span", { class: "swatch", style: `background:${colorOf(v)}` }));
+      chip.append(v);
+      return chip;
+    }));
+  }
+
+  function renderFilters() {
+    chipGroup("filter-source", "Source", "source", SOURCES.filter((s) => distinct("source").includes(s)), sourceColor);
+    chipGroup("filter-project", "Project", "project", distinct("project").sort());
+    chipGroup("filter-model", "Model", "model", distinct("model").sort());
+    chipGroup("filter-stage", "Stage", "stage", STAGES.filter((s) => distinct("stage").includes(s)));
+    const active = document.getElementById("filter-active");
+    active.hidden = !state.feature;
+    if (state.feature) {
+      active.replaceChildren(el("span", { class: "label", text: "Feature" }),
+        el("button", { class: "chip clear", type: "button", onclick: () => { state.feature = null; render(); } }, `${state.feature} ×`));
+    }
+    const notice = document.getElementById("stage-notice");
+    const usesStage = ["stage", "step"].includes(state.dim1) || ["stage", "step"].includes(state.dim2);
+    notice.hidden = !(usesStage && !state.stepsOnly);
+    notice.textContent = "Features without a step log get their stages from the harness agents, with no steps. Turn on “Only features with a step log” for exact stage boundaries.";
+  }
+
+  function renderLegend() {
+    document.getElementById("legend").replaceChildren(...SOURCES.filter((s) => distinct("source").includes(s))
+      .map((s) => el("span", {}, el("i", { style: `background:${sourceColor(s)}` }), s)));
+  }
+
+  function renderChart() {
+    const list = filtered({ ignoreFeature: true });
+    const byFeature = new Map();
+    for (const r of list) {
+      const key = `${r.project}/${r.feature}`;
+      const entry = byFeature.get(key) || {};
+      entry[r.source] = (entry[r.source] || 0) + r[state.measure];
+      byFeature.set(key, entry);
+    }
+    const features = featureOrder.filter((f) => byFeature.has(f.key));
+    const svg = document.getElementById("chart");
+    const barW = 13, gap = 4, projectGap = 18, left = 44, top = 8, plotH = 170, bottom = 44;
+    let x = left;
+    const placed = features.map((f, i) => {
+      if (i && features[i - 1].project !== f.project) x += projectGap;
+      const at = x; x += barW + gap;
+      return { ...f, x: at };
+    });
+    const width = Math.max(x + 8, svg.parentElement.clientWidth || 600);
+    const max = Math.max(1, ...placed.map((f) => Object.values(byFeature.get(f.key)).reduce((a, b) => a + b, 0)));
+    const nice = niceMax(max);
+    const y = (v) => top + plotH - (plotH * v) / nice;
+    const ns = "http://www.w3.org/2000/svg";
+    const s = (tag, attrs = {}, text) => { const n = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); if (text != null) n.textContent = text; return n; };
+    svg.setAttribute("width", width);
+    svg.setAttribute("height", top + plotH + bottom);
+    svg.setAttribute("viewBox", `0 0 ${width} ${top + plotH + bottom}`);
+    svg.replaceChildren();
+    for (let i = 0; i <= 4; i++) {
+      const v = (nice * i) / 4;
+      svg.append(s("line", { class: "grid", x1: left - 4, x2: width - 4, y1: y(v), y2: y(v) }));
+      svg.append(s("text", { x: left - 8, y: y(v) + 3, "text-anchor": "end" }, fmt(v)));
+    }
+    for (const f of placed) {
+      const entry = byFeature.get(f.key);
+      const g = s("g", { class: "bar", tabindex: "0", role: "button", "aria-label": `${f.key}: ${fmt(Object.values(entry).reduce((a, b) => a + b, 0))}` });
+      let acc = 0;
+      for (const src of SOURCES) {
+        const v = entry[src] || 0;
+        if (!v) continue;
+        g.append(s("rect", { x: f.x, width: barW, y: y(acc + v), height: Math.max(0.5, y(acc) - y(acc + v)), fill: sourceColor(src) }));
+        acc += v;
+      }
+      g.append(s("title", {}, `${f.key}\n` + SOURCES.filter((k) => entry[k]).map((k) => `${k}: ${fmt(entry[k])}`).join("\n") + `\ntotal: ${fmt(acc)}`));
+      const pick = () => { state.feature = state.feature === f.key ? null : f.key; render(); };
+      g.addEventListener("click", pick);
+      g.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
+      svg.append(g);
+      if (state.feature === f.key) svg.append(s("rect", { class: "selected-mark", x: f.x, width: barW, y: top + plotH + 2, height: 3 }));
+      if (f.hasSteps) svg.append(s("circle", { class: "steps-dot", cx: f.x + barW / 2, cy: top + plotH + 10, r: 1.8 }));
+      svg.append(s("text", { x: f.x + barW / 2, y: top + plotH + 24, "text-anchor": "middle" }, f.feature.slice(0, 3)));
+    }
+    let start = null;
+    placed.forEach((f, i) => {
+      if (start === null) start = f;
+      const last = i === placed.length - 1 || placed[i + 1].project !== f.project;
+      if (last) {
+        svg.append(s("text", { x: (start.x + f.x + barW) / 2, y: top + plotH + 40, "text-anchor": "middle" }, start.project));
+        start = null;
+      }
+    });
+  }
+
+  function niceMax(v) {
+    const p = Math.pow(10, Math.floor(Math.log10(v)));
+    for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p;
+    return 10 * p;
+  }
+
+  function keyOrder(dim, a, b) {
+    if (dim === "stage") return STAGES.indexOf(a) - STAGES.indexOf(b);
+    if (dim === "feature" || dim === "project") return a.localeCompare(b);
+    return 0;
+  }
+
+  function groupBy(list, dim) {
+    const groups = new Map();
+    for (const r of list) {
+      if (!groups.has(r[dim])) groups.set(r[dim], []);
+      groups.get(r[dim]).push(r);
+    }
+    return [...groups].map(([key, items]) => ({ key, items, t: totals(items) }));
+  }
+
+  function sortGroups(groups, dim) {
+    const col = state.sort?.col;
+    if (col) {
+      const dir = state.sort.dir === "asc" ? 1 : -1;
+      return groups.sort((a, b) => dir * (col === "key" ? String(a.key).localeCompare(String(b.key)) : a.t[col] - b.t[col]));
+    }
+    const natural = ["stage", "feature", "project"].includes(dim);
+    return groups.sort((a, b) => (natural ? keyOrder(dim, a.key, b.key) : 0) || b.t[state.measure] - a.t[state.measure]);
+  }
+
+  function renderTable() {
+    const list = filtered();
+    const grand = totals(list);
+    const table = document.getElementById("table");
+    const cols = [
+      ["key", state.dim2 ? `${DIMS[state.dim1]} / ${DIMS[state.dim2]}` : DIMS[state.dim1], false],
+      ["calls", "Responses", true], ["input", "Input", true], ["cache_write", "Cache write", true],
+      ["cache_read", "Cache read", true], ["output", "Output", true], ["weighted", "Input-equiv.", true],
+    ];
+    const head = el("tr", {}, ...cols.map(([col, label, numeric]) => {
+      const sorted = state.sort?.col === col ? (state.sort.dir === "asc" ? "ascending" : "descending") : "none";
+      return el("th", { class: `sortable${numeric ? " n" : ""}`, tabindex: "0", "aria-sort": sorted, scope: "col",
+        onclick: () => cycleSort(col), onkeydown: (e) => { if (e.key === "Enter") cycleSort(col); } }, label);
+    }), el("th", { class: "share", scope: "col" }, `Share of ${MEASURES[state.measure].toLowerCase()}`));
+    const body = el("tbody");
+    const maxGroup = Math.max(1, ...groupBy(list, state.dim1).map((g) => g.t[state.measure]));
+    const cells = (t) => ["calls", "input", "cache_write", "cache_read", "output", "weighted"].map((f) => el("td", { class: "n", text: fmt(t[f]) }));
+    for (const g of sortGroups(groupBy(list, state.dim1), state.dim1)) {
+      const folded = state.folded.has(g.key);
+      const label = el("td", { class: "key1" }, el("span", { class: "caret", text: state.dim2 ? (folded ? "▸" : "▾") : "" }), String(g.key));
+      const toggle = () => { folded ? state.folded.delete(g.key) : state.folded.add(g.key); renderTable(); };
+      const row = el("tr", { class: state.dim2 ? "group" : "", tabindex: state.dim2 ? "0" : "-1",
+        onclick: state.dim2 ? toggle : () => {}, onkeydown: (e) => { if (state.dim2 && e.key === "Enter") toggle(); } },
+        label, ...cells(g.t), el("td", { class: "share" }, splitBar(g.t.bySource, grand[state.measure], maxGroup)));
+      if (state.dim2) row.setAttribute("aria-expanded", String(!folded));
+      body.append(row);
+      if (!state.dim2 || folded) continue;
+      for (const c of sortGroups(groupBy(g.items, state.dim2), state.dim2)) {
+        body.append(el("tr", { class: "child" }, el("td", { class: "key2", text: String(c.key) }), ...cells(c.t),
+          el("td", { class: "share" }, splitBar(c.t.bySource, grand[state.measure], maxGroup))));
+      }
+    }
+    const foot = el("tfoot", {}, el("tr", { class: "total" }, el("td", { text: "Total" }), ...cells(grand), el("td", { class: "share", text: pct(grand[state.measure], grand[state.measure]) })));
+    table.replaceChildren(el("thead", {}, head), body, foot);
+  }
+
+  function cycleSort(col) {
+    if (state.sort?.col !== col) state.sort = { col, dir: col === "key" ? "asc" : "desc" };
+    else if (state.sort.dir === (col === "key" ? "asc" : "desc")) state.sort.dir = col === "key" ? "desc" : "asc";
+    else state.sort = null;
+    renderTable();
+  }
+
+  function renderSelects() {
+    const dim1 = document.getElementById("dim1"), dim2 = document.getElementById("dim2");
+    dim1.replaceChildren(...Object.entries(DIMS).map(([k, v]) => el("option", { value: k, text: v })));
+    dim2.replaceChildren(el("option", { value: "", text: "Nothing" }), ...Object.entries(DIMS).filter(([k]) => k !== state.dim1).map(([k, v]) => el("option", { value: k, text: v })));
+    dim1.value = state.dim1;
+    dim2.value = state.dim2;
+    document.getElementById("measure").value = state.measure;
+    document.getElementById("steps-only").checked = state.stepsOnly;
+  }
+
+  function render() {
+    const list = filtered();
+    renderSummary(list);
+    renderFilters();
+    renderChart();
+    renderTable();
+  }
+
+  document.getElementById("measure").addEventListener("change", (e) => { state.measure = e.target.value; render(); });
+  document.getElementById("dim1").addEventListener("change", (e) => {
+    state.dim1 = e.target.value;
+    if (state.dim2 === state.dim1) state.dim2 = "";
+    state.folded.clear(); state.sort = null; renderSelects(); render();
+  });
+  document.getElementById("dim2").addEventListener("change", (e) => { state.dim2 = e.target.value; state.sort = null; render(); });
+  document.getElementById("steps-only").addEventListener("change", (e) => { state.stepsOnly = e.target.checked; render(); });
+  window.addEventListener("resize", () => renderChart());
+
+  const features = new Set(rows.map((r) => `${r.project}/${r.feature}`));
+  document.getElementById("lede").textContent =
+    `${features.size} features in ${distinct("project").join(", ")}, ${withSteps.size} of them with a step log. ` +
+    `Claude usage from session transcripts, read ${data.generated}. Group, filter and click through to see where tokens went.`;
+  renderSelects();
+  renderLegend();
+  render();
+})();
+</script>
+</body>
+</html>

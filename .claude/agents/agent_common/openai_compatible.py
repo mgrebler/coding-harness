@@ -11,6 +11,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from agent_common import usage as usage_log
+
 _SSE_DONE = "[DONE]"
 
 
@@ -171,6 +173,7 @@ def _build_request(prompt: str, config: dict) -> urllib.request.Request:
         "model": config["model"],
         "messages": [{"role": "user", "content": prompt}],
         "stream": True,
+        "stream_options": {"include_usage": True},
         "temperature": config.get("temperature", 0.1),
     }
     if config.get("json_mode", True):
@@ -197,9 +200,9 @@ class ContextOverflowError(RuntimeError):
     262k-token model)."""
 
 
-def _parse_sse_chunk(data: str) -> tuple[str, str, bool, int | None] | None:
+def _parse_sse_chunk(data: str) -> tuple[str, str, bool, dict | None] | None:
     """Parse one SSE data line's JSON chunk into (content, reasoning,
-    is_truncated, completion_tokens), or None if it is malformed or a
+    is_truncated, usage), or None if it is malformed or a
     keep-alive with neither choices nor usage. Raises StreamError for an
     in-stream error chunk."""
     try:
@@ -211,7 +214,7 @@ def _parse_sse_chunk(data: str) -> tuple[str, str, bool, int | None] | None:
         if isinstance(error, dict):
             raise StreamError(error.get("code"), error.get("message", ""))
         raise StreamError(None, str(error))
-    usage = (chunk.get("usage") or {}).get("completion_tokens")
+    usage = chunk.get("usage") or None
     choices = chunk.get("choices")
     if not choices:
         return ("", "", False, usage) if usage else None
@@ -281,16 +284,16 @@ class _StreamTiming:
 
 def _read_stream(lines, start: float, progress_fn, progress_interval: int):
     """Accumulate one attempt's SSE lines into (content_parts, reasoning_parts,
-    content_chunk_count, reported_tokens, truncated), emitting heartbeats."""
+    content_chunk_count, usage, truncated), emitting heartbeats."""
     content_parts = []
     reasoning_parts = []
     chunk_count = 0
     reasoning_count = 0
-    reported_tokens = None
+    reported_usage = None
     truncated = False
     for token, reasoning, chunk_truncated, usage in _iter_sse_chunks(lines):
         truncated = truncated or chunk_truncated
-        reported_tokens = usage or reported_tokens
+        reported_usage = usage or reported_usage
         reasoning_parts.append(reasoning)
         if reasoning:
             reasoning_count += 1
@@ -305,11 +308,14 @@ def _read_stream(lines, start: float, progress_fn, progress_interval: int):
             chunk_count += 1
             if progress_fn and chunk_count % progress_interval == 0:
                 progress_fn(chunk_count, time.monotonic() - start)
-    return content_parts, reasoning_parts, chunk_count, reported_tokens, truncated
+    return content_parts, reasoning_parts, chunk_count, reported_usage, truncated
 
 
 def _stream_chat_response(
-    req: urllib.request.Request, progress_fn=None, progress_interval: int = 250
+    req: urllib.request.Request,
+    progress_fn=None,
+    progress_interval: int = 250,
+    config: dict | None = None,
 ) -> str:
     """Consume an SSE /chat/completions response, invoking progress_fn(token_count,
     elapsed_s) every progress_interval content chunks for logging heartbeats.
@@ -331,7 +337,7 @@ def _stream_chat_response(
         return result
 
     try:
-        content_parts, reasoning_parts, chunk_count, reported_tokens, truncated = _call_with_retry(
+        content_parts, reasoning_parts, chunk_count, reported_usage, truncated = _call_with_retry(
             attempt
         )
     except urllib.error.HTTPError as e:
@@ -342,6 +348,10 @@ def _stream_chat_response(
             ) from e
         raise RuntimeError(f"HTTP {e.code} {e.reason}: {body[:2000]}") from e
 
+    usage = reported_usage or {}
+    if config is not None:
+        usage_log.record(config, usage.get("prompt_tokens"), usage.get("completion_tokens"))
+    reported_tokens = usage.get("completion_tokens")
     if progress_fn and chunk_count > 0:
         progress_fn(reported_tokens or chunk_count, time.monotonic() - start, done=True)
 
@@ -371,7 +381,7 @@ def call_openai_compatible_llm(
     num_predict (mapped to OpenAI's max_tokens) are optional passthroughs.
     """
     req = _build_request(prompt, config)
-    return _stream_chat_response(req, progress_fn, progress_interval)
+    return _stream_chat_response(req, progress_fn, progress_interval, config=config)
 
 
 # --- Tool-calling transport for the local agentic generation loop ---
@@ -493,5 +503,7 @@ def call_openai_compatible_turn(messages: list[dict], config: dict, tools: list[
         body = e.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"HTTP {e.code} {e.reason}: {body[:2000]}") from e
 
+    usage = data.get("usage") or {}
+    usage_log.record(config, usage.get("prompt_tokens"), usage.get("completion_tokens"))
     choice = (data.get("choices") or [{}])[0]
     return _parse_openai_chat_message(choice.get("message", {}))

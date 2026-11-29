@@ -76,7 +76,7 @@ from claude_agent_sdk import (
     tool,
 )
 
-from agent_common import github_pr, ollama, pipeline_status
+from agent_common import github_pr, ollama, pipeline_status, usage
 from agent_common import validation_report as vr
 from agent_common.console import SessionLimitError, make_logger, setup_log_file, stream_query
 from agent_common.critic_loop import run_cli
@@ -1437,6 +1437,17 @@ def verdict_counts(report: dict) -> str:
     )
 
 
+def post_usage_report(pr_number: int, feature: str) -> None:
+    """Keep the PR's token-usage comment current. Never stops the stage: the
+    numbers are informational, and `usage_report.py --post` can retry."""
+    try:
+        outcome = github_pr.upsert_comment(pr_number, usage.report(feature), usage.COMMENT_MARKER)
+    except (github_pr.GitHubError, OSError, ValueError) as e:
+        log(f"WARNING: couldn't post the token-usage report: {e}")
+        return
+    log(f"Token-usage comment {outcome}.")
+
+
 async def run(feature: str):
     spec_dir = Path(f"specs/{feature}")
     setup_log_file(spec_dir / f"{AGENT_NAME}.log")
@@ -1498,6 +1509,7 @@ async def run(feature: str):
     except github_pr.GitHubError as e:
         _fail(str(e))
     log("Report posted to the PR." if posted else "Report already on the PR.")
+    post_usage_report(pr["number"], feature)
 
     if failing := vr.needs_attention(report):
         escalate(

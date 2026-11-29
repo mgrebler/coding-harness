@@ -406,6 +406,7 @@ class _RunCase(_ProjectCase):
             patch.object(va, "login", return_value=Path("s.json")),
             patch.object(va, "run_validation_agent", side_effect=agent),
             patch.object(va.github_pr, "post_comment_once", return_value=True) as comment,
+            patch.object(va, "post_usage_report") as self.usage_report,
             patch.object(va, "log"),
         ):
             try:
@@ -433,6 +434,7 @@ class TestRun(_RunCase):
         hooks.assert_not_called()
         self.assertEqual(calls, [])
         comment.assert_called_once()
+        self.usage_report.assert_called_once_with(5, FEATURE)
 
     def test_shared_environment_is_locked_around_deploy_and_validation(self):
         passing = {

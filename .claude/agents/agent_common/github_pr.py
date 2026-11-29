@@ -108,3 +108,30 @@ def post_comment_once(pr_number: int, body: str, marker: str) -> bool:
         return False
     _gh("pr", "comment", str(pr_number), "--body-file", "-", input=body)
     return True
+
+
+def upsert_comment(pr_number: int, body: str, marker: str) -> str:
+    """Replace the PR comment containing marker with body, or post body as a
+    new comment when there is none. Returns "updated", "posted" or
+    "unchanged"."""
+    existing = json.loads(_gh("pr", "view", str(pr_number), "--json", "comments"))
+    for comment in existing.get("comments", []):
+        if marker not in comment.get("body", ""):
+            continue
+        if comment["body"].strip() == body.strip():
+            return "unchanged"
+        comment_id = re.search(r"issuecomment-(\d+)", comment.get("url", ""))
+        if comment_id is None:
+            raise GitHubError(f"can't find the id of comment {comment.get('url')!r}")
+        _gh(
+            "api",
+            "-X",
+            "PATCH",
+            f"repos/{{owner}}/{{repo}}/issues/comments/{comment_id.group(1)}",
+            "--input",
+            "-",
+            input=json.dumps({"body": body}),
+        )
+        return "updated"
+    _gh("pr", "comment", str(pr_number), "--body-file", "-", input=body)
+    return "posted"
