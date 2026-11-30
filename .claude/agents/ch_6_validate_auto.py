@@ -28,29 +28,36 @@ What this stage does, for the commit at HEAD:
      create through a browser (e.g. an inbound email) and describes it.
   4. Has a Claude agent drive a recorded browser (Playwright MCP) through
      every acceptance scenario, success criterion, and quickstart section,
-     writing one verdict per scenario to report.json. It first checks the
+     writing one verdict per scenario to report.json: a fresh agent per user
+     story, then one for the criteria and quickstart. Each first checks the
      preview is fit to validate on, and stops with a setup_problem if not.
   5. When the project sets validation.probe_commands, has an operator agent
      settle BLOCKED scenarios with those commands (its only tool), citing
      the transcripts the harness saves for each probe.
   6. Checks that report deterministically, posts it as one PR comment, and
-     escalates any FAIL/BLOCKED scenario for a human.
+     escalates any FAIL/BLOCKED scenario for a human — after, when
+     validation.fix_rounds is set and the PR is still a draft, letting a fix
+     agent diagnose each FAIL, reproduce it in a failing test and fix it,
+     then validating its commit the same way.
 
-The stage is report-only: it never fixes code and never merges or marks the
-PR ready for review. Its output is gitignored, and it never commits after
-choosing the commit to validate, since that would move HEAD off the deploy it
-validated. The one commit it makes comes first: when validation.fixtures_dir is
-set, it commits the feature's uncommitted fixtures (drafting them when there
-are none and fixtures_guide is set) and then validates that commit.
+The stage never merges or marks the PR ready for review. Its output is
+gitignored, and it never commits after choosing the commit to validate, since
+that would move HEAD off the deploy it validated; a fix round's commits start
+a new validation. The one other commit comes first: when
+validation.fixtures_dir is set, it commits the feature's uncommitted fixtures
+(drafting them when there are none and fixtures_guide is set) and then
+validates that commit.
 
 Resume behaviour:
   All output lives in specs/$FEATURE/validation/<sha12>/, so each commit is
   validated once. Re-running on an already-passed commit exits immediately;
   re-running on the same commit after an interruption reuses any report.json
   already written, and the cached deploy URL unless a lock_command is set (a
-  shared environment may hold another deploy by then); a new commit starts
-  fresh. auth_command and seed_command may run again on a resume, so they
-  should reuse whatever they recorded in $VALIDATION_RUN_DIR.
+  shared environment may hold another deploy by then). A new commit carries
+  forward the PASS verdicts of the branch's last validated commit unless
+  spec.md or quickstart.md changed, and validates the rest; --full validates
+  everything. auth_command and seed_command may run again on a resume, so
+  they should reuse whatever they recorded in $VALIDATION_RUN_DIR.
   To re-validate the same commit from scratch, delete its validation dir.
 """
 
@@ -59,15 +66,18 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from fnmatch import fnmatch
 from pathlib import Path
+from typing import NamedTuple, NoReturn
 from urllib.parse import urlparse
 
 from claude_agent_sdk import (
+    AgentDefinition,
     ClaudeAgentOptions,
     HookMatcher,
     ResultError,
@@ -76,11 +86,14 @@ from claude_agent_sdk import (
     tool,
 )
 
-from agent_common import github_pr, ollama, pipeline_status, usage
+from agent_common import github_pr, local_agent_loop, ollama, pipeline_status, usage
 from agent_common import validation_report as vr
 from agent_common.console import SessionLimitError, make_logger, setup_log_file, stream_query
 from agent_common.critic_loop import run_cli
-from agent_common.driving_agent import HUMAN_REVIEW_ATTESTATION_GUARDRAIL
+from agent_common.driving_agent import (
+    FIX_AGENT_GIT_AND_EXTERNAL_SYSTEM_GUARDRAILS,
+    HUMAN_REVIEW_ATTESTATION_GUARDRAIL,
+)
 from agent_common.files import read_file, read_optional, require_spec_files, write_file
 from agent_common.followup import FOLLOWUP_FILENAME
 from agent_common.git import branch_changes
@@ -95,7 +108,13 @@ RUN_CODE_TOOL = "mcp__playwright__browser_run_code_unsafe"
 SAVE_SESSION_TOOL = "mcp__playwright__browser_storage_state"
 CLOSE_BROWSER_TOOL = "mcp__playwright__browser_close"
 SIGN_IN_TOOL = "mcp__session__sign_in_again"
+SWITCH_MEMBER_TOOL = "mcp__session__switch_member"
 STORAGE_STATE_FILENAME = "storage-state.json"
+# seed_command writes members/<name>.storage-state.json for each extra member it
+# signs in; switch_member swaps those files, so no token passes through the agent.
+MEMBERS_DIRNAME = "members"
+MEMBER_STATE_SUFFIX = ".storage-state.json"
+PRIMARY_MEMBER = "primary"
 DEFAULT_TIMEOUT_MINUTES = 20
 AUTH_TIMEOUT_S = 300
 SEED_TIMEOUT_S = 15 * 60
@@ -115,8 +134,15 @@ DEFAULT_COMMIT_TRAILER = "Co-Authored-By: Claude <noreply@anthropic.com>"
 FIXTURES_READ_ROOTS = ("specs", "docs")
 PROBE_TIMEOUT_S = 120
 PROBE_OUTPUT_LIMIT = 20_000
+# Project commands, as {name: {command, description}}: probes for the operator
+# agent, actions for the browser agent to run mid-scenario.
+COMMAND_KINDS = {
+    "probe_commands": ("probes", "run_probe", "probe"),
+    "action_commands": ("actions", "run_action", "action"),
+}
 PROBE_TOOL = "mcp__probes__run_probe"
 DESCRIPTION_MAX_TURNS = 10
+FIX_DIAGNOSIS_FILENAME = "fix-diagnosis.md"
 DOCS_DIFF_LIMIT = 60_000
 FOLLOWUP_LIMIT = 20_000
 log = make_logger(AGENT_NAME)
@@ -167,18 +193,16 @@ def _config_problem(config: dict, spec_dir: Path) -> str | None:
         return f"validation config is missing: {', '.join(missing)}."
     if bool(config.get("lock_command")) != bool(config.get("unlock_command")):
         return "validation config must set lock_command and unlock_command together."
-    commands = config.get("probe_commands")
-    if commands is not None and (
-        not isinstance(commands, dict)
-        or not all(
-            isinstance(c, dict) and c.get("command") and c.get("description")
-            for c in commands.values()
-        )
-    ):
-        return (
-            'validation.probe_commands must map each probe name to {"command": ..., '
-            '"description": ...}.'
-        )
+    for key in COMMAND_KINDS:
+        commands = config.get(key)
+        if commands is not None and (
+            not isinstance(commands, dict)
+            or not all(
+                isinstance(c, dict) and c.get("command") and c.get("description")
+                for c in commands.values()
+            )
+        ):
+            return f'validation.{key} must map each name to {{"command": ..., "description": ...}}.'
     return _config_type_problem(config) or _fixtures_config_problem(config, spec_dir)
 
 
@@ -196,6 +220,9 @@ def _config_type_problem(config: dict) -> str | None:
     turns = config.get("fixtures_max_turns")
     if turns is not None and not (isinstance(turns, int) and turns > 0):
         return "validation.fixtures_max_turns must be a positive integer."
+    rounds = config.get("fix_rounds", 0)
+    if not (isinstance(rounds, int) and not isinstance(rounds, bool) and rounds >= 0):
+        return "validation.fix_rounds must be a whole number (0 turns the fix loop off)."
     return None
 
 
@@ -533,36 +560,102 @@ def _sign_in(config: dict, env: dict, base_url: str, storage_state: Path) -> str
     return None
 
 
-def session_server(config: dict, env: dict, base_url: str, run_dir: Path) -> dict:
-    """The sign_in_again tool, for a disposable_account run: a scenario that signs
-    out or ends the session leaves the rest with none (077's sign-out scenarios
-    were BLOCKED by the never-log-out rule)."""
-    storage_state = (run_dir / STORAGE_STATE_FILENAME).resolve()
-
-    @tool(
-        "sign_in_again",
-        "Sign the test account in again after a scenario ended its session. The next "
-        "browser launch starts with the new session.",
-        {"type": "object", "properties": {}},
+def members(run_dir: Path) -> list[str]:
+    """The extra members seed_command signed in, besides PRIMARY_MEMBER."""
+    return sorted(
+        p.name.removesuffix(MEMBER_STATE_SUFFIX)
+        for p in (run_dir / MEMBERS_DIRNAME).glob(f"*{MEMBER_STATE_SUFFIX}")
     )
-    async def sign_in_again(_params: dict) -> dict:
-        problem = await asyncio.to_thread(_sign_in, config, env, base_url, storage_state)
-        text = problem or (
-            "Signed in again. Close the browser now without saving its session, so the next "
-            "launch starts with the new one."
-        )
-        return {"content": [{"type": "text", "text": text}], "is_error": bool(problem)}
 
-    return create_sdk_mcp_server("session", tools=[sign_in_again])
+
+def switch_session(run_dir: Path, current: str, member: str) -> None:
+    """Make member's session the one the next browser launch starts from. The
+    launch file holds current's latest session (saved before the switch), so
+    it is kept for switching back."""
+    members_dir = run_dir / MEMBERS_DIRNAME
+    storage_state = run_dir / STORAGE_STATE_FILENAME
+    shutil.copyfile(storage_state, members_dir / f"{current}{MEMBER_STATE_SUFFIX}")
+    shutil.copyfile(members_dir / f"{member}{MEMBER_STATE_SUFFIX}", storage_state)
+
+
+def _text_result(text: str, is_error: bool = False) -> dict:
+    return {"content": [{"type": "text", "text": text}], "is_error": is_error}
+
+
+def session_server(config: dict, env: dict, base_url: str, run_dir: Path) -> dict | None:
+    """The session tools, or None when the run needs neither: sign_in_again for
+    a disposable_account run, where a scenario that signs out leaves the rest
+    with no session (077's sign-out scenarios were BLOCKED by the never-log-out
+    rule), and switch_member when seed_command signed in other members. 081's
+    agent switched by retyping a member's 2 KB refresh token from a script
+    (40-58 s per switch) and lost the Owner's session doing it."""
+    storage_state = (run_dir / STORAGE_STATE_FILENAME).resolve()
+    names = members(run_dir)
+    current = {"member": PRIMARY_MEMBER}
+    tools = []
+
+    if config.get("disposable_account"):
+
+        @tool(
+            "sign_in_again",
+            "Sign the test account in again after a scenario ended its session. The next "
+            "browser launch starts with the new session.",
+            {"type": "object", "properties": {}},
+        )
+        async def sign_in_again(_params: dict) -> dict:
+            problem = await asyncio.to_thread(_sign_in, config, env, base_url, storage_state)
+            current["member"] = PRIMARY_MEMBER
+            return _text_result(
+                problem
+                or "Signed in again. Close the browser now without saving its session, so the "
+                "next launch starts with the new one.",
+                bool(problem),
+            )
+
+        tools.append(sign_in_again)
+
+    if names:
+
+        @tool(
+            "switch_member",
+            "Make the next browser launch sign in as another member. Save the session first; "
+            "then close the browser without saving.",
+            {
+                "type": "object",
+                "properties": {"name": {"type": "string", "enum": [PRIMARY_MEMBER, *names]}},
+                "required": ["name"],
+            },
+        )
+        async def switch_member(params: dict) -> dict:
+            name = params.get("name")
+            if name not in (PRIMARY_MEMBER, *names):
+                return _text_result(f"No member named {name!r}.", True)
+            switch_session(run_dir, current["member"], name)
+            current["member"] = name
+            return _text_result(
+                f"The next browser launch is signed in as {name}. Close the browser now without "
+                "saving its session."
+            )
+
+        tools.append(switch_member)
+
+    return create_sdk_mcp_server("session", tools=tools) if tools else None
 
 
 def _session_save_gate(run_dir: Path):
-    """Refuse browser_close until the session is saved back to the file the next
-    launch starts from. An app that rotates its session cookie or refresh token
-    on use invalidates the starting copy on the first page load; 077's run lost
-    its session after one launch and came back 21 BLOCKED."""
+    """Refuse browser_close and switch_member until the session is saved back to
+    the file the next launch starts from. An app that rotates its session
+    cookie or refresh token on use invalidates the starting copy on the first
+    page load; 077's run lost its session after one launch and came back 21
+    BLOCKED. After sign_in_again or switch_member replaces that file, the
+    browser must close without saving over it."""
     storage_state = (run_dir / STORAGE_STATE_FILENAME).resolve()
-    state = {"saved": False, "signed_in_again": False}
+    state = {"saved": False, "replaced": False}
+    save_first = (
+        f"Save the session first: `browser_storage_state` with filename "
+        f"`{STORAGE_STATE_FILENAME}`. The app may have renewed its session cookie or tokens, "
+        "and the next launch starts from that file."
+    )
 
     def deny(reason: str) -> dict:
         return {
@@ -576,25 +669,24 @@ def _session_save_gate(run_dir: Path):
     async def hook(input_data: dict, tool_use_id, context) -> dict:
         tool_name = input_data.get("tool_name")
         filename = (input_data.get("tool_input") or {}).get("filename") or ""
-        if tool_name == SIGN_IN_TOOL:
-            state.update(saved=True, signed_in_again=True)
+        if tool_name in (SIGN_IN_TOOL, SWITCH_MEMBER_TOOL):
+            # Signing in again needs no save: the session it replaces had ended.
+            if tool_name == SWITCH_MEMBER_TOOL and not state["saved"]:
+                return deny(save_first)
+            state.update(saved=True, replaced=True)
         elif tool_name == SAVE_SESSION_TOOL:
-            if state["signed_in_again"]:
+            if state["replaced"]:
                 return deny(
-                    "You signed in again since this browser started: close it without saving, "
-                    "so the next launch uses the new session."
+                    "The next launch's session was replaced since this browser started: close "
+                    "it without saving."
                 )
             if (run_dir.resolve() / filename).resolve() != storage_state:
                 return deny(f"Save the session to `{STORAGE_STATE_FILENAME}`.")
             state["saved"] = True
         elif tool_name == CLOSE_BROWSER_TOOL:
             if not state["saved"]:
-                return deny(
-                    f"Save the session first: `browser_storage_state` with filename "
-                    f"`{STORAGE_STATE_FILENAME}`. The app may have renewed its session cookie "
-                    "or tokens, and the next launch starts from that file."
-                )
-            state.update(saved=False, signed_in_again=False)
+                return deny(save_first)
+            state.update(saved=False, replaced=False)
         return {}
 
     return hook
@@ -706,12 +798,13 @@ def mcp_server(config: dict, base_url: str, storage_state: Path, run_dir: Path) 
     }
 
 
-def _run_dir_scope_hook(run_dir: Path):
+def _run_dir_scope_hook(run_dir: Path, hidden: Path | None = None):
     root = run_dir.resolve()
+    hidden = hidden.resolve() if hidden else None
 
     async def hook(input_data: dict, tool_use_id, context) -> dict:
-        path = Path((input_data.get("tool_input") or {}).get("file_path", ""))
-        if path.resolve().is_relative_to(root):
+        path = Path((input_data.get("tool_input") or {}).get("file_path", "")).resolve()
+        if path.is_relative_to(root) and not (hidden and path.is_relative_to(hidden)):
             return {}
         return {
             "hookSpecificOutput": {
@@ -739,6 +832,8 @@ def agent_instructions(
     agent_notes: str = "",
     seeded: str = "",
     disposable_account: bool = False,
+    member_names: list[str] = (),
+    actions: dict | None = None,
 ) -> str:
     run_path = run_dir.resolve()
     account_rule = (
@@ -766,6 +861,32 @@ def agent_instructions(
         if seeded.strip()
         else ""
     )
+    members_block = (
+        f"--- MEMBERS ---\nThe browser starts signed in as `{PRIMARY_MEMBER}`, the test account. "
+        f"The project also signed in: {', '.join(member_names)}. To act as another member: "
+        f"save the session (step 4), call `switch_member` with their name, then `browser_close` "
+        f"without saving; the next launch is that member. Switch back the same way. Never read "
+        f"the {MEMBERS_DIRNAME}/ directory.\n\n"
+        if member_names
+        else ""
+    )
+    actions_block = (
+        "--- ACTION COMMANDS ---\nFor a step a browser can't take mid-scenario (e.g. an email "
+        "arriving after the user acted), call `run_action` with one of these, and cite the "
+        f"transcript it returns as evidence:\n{_command_list(actions)}\n\n"
+        if actions
+        else ""
+    )
+    checks = [s for s in scenarios if not s.story]
+    covered_rule = (
+        "- A success criterion or quickstart section that acceptance scenarios already PASSED in\n"
+        f'  report.json show needs no run of its own: report it PASS with "{vr.COVERED_BY}":\n'
+        '  ["<those ids>"] and an "observed" saying how they show it.\n'
+        "- A success criterion about measurement no browser can show (a rate, latency over many\n"
+        "  runs, an evaluation score): report it BLOCKED with the reason, without trying it.\n"
+        if checks
+        else ""
+    )
     return f"""You are the Validation Agent for a spec-kit project. You validate a feature on a
 deployed, non-production preview of the app by driving a real browser, the way a careful human
 tester would, and you record evidence a human will review.
@@ -773,7 +894,7 @@ tester would, and you record evidence a human will review.
 The preview is at: {base_url}
 The browser already holds a logged-in session for a test account.
 
-{seeded_data}--- SPEC ---
+{seeded_data}{members_block}{actions_block}--- SPEC ---
 {spec}
 
 --- QUICKSTART ---
@@ -785,12 +906,15 @@ The browser already holds a logged-in session for a test account.
 --- SCENARIOS YOU MUST REPORT ON (exactly these ids, each exactly once) ---
 {scenario_list}
 
+The feature's other scenarios are validated in sessions of their own, so `{run_path}/report.json`
+may already hold their entries and setup steps. Add yours to it and leave the rest as it is.
+
 First, check the preview is fit to validate on: open {base_url} and confirm the app loads
 for the logged-in account, `browser_console_messages` and `browser_network_requests` show no
 requests failing because their origin is outside the allow-list, and any data seeded for this
 run (above) shows where the app displays it. If it isn't fit, every scenario would be BLOCKED
-for the same reason, so attempt none: write `{run_path}/report.json` as
-{{"setup_problem": "<what is wrong, quoting the errors or blocked origins you saw>"}} and stop.
+for the same reason, so attempt none: add "setup_problem": "<what is wrong, quoting the errors
+or blocked origins you saw>" to `{run_path}/report.json` and stop.
 
 A human watches your recordings to decide whether to trust your verdicts, so every video
 must show something they need to see, and nothing they have already seen:
@@ -803,19 +927,19 @@ must show something they need to see, and nothing they have already seen:
    `browser_stop_video`, then `browser_close`. Add a step to the report's "setup" list.
 2. Group the scenarios. Scenarios that check the same screen in the same data state share
    one recording; a scenario that changes data, or needs a different starting point, gets
-   its own. A success criterion that restates acceptance scenarios goes in their group.
+   its own.
 3. For each group: `browser_start_video` with filename `{run_path}/<first id in the
-   group>.webm`, then `browser_video_show_actions`, then `browser_start_tracing`. Then, for
-   each scenario in the group, in order:
+   group>.webm`, then `browser_video_show_actions`. Then, for each scenario in the group, in
+   order:
    a. `browser_video_chapter` with the scenario id as title.
    b. Perform the scenario as a user would, starting from {base_url} — through the UI, not by
       guessing URLs, unless the scenario itself is about a URL.
-   c. Check each expected outcome on its own: scroll the element into view, highlight it with
-      `browser_highlight`, take a screenshot (filename `{run_path}/<id>-<n>.png`), then
-      `browser_hide_highlight`. Never check outcomes by reading the whole page in one
-      script — the recording then shows nothing of what you checked.
-   End the group with `browser_stop_tracing`, then `browser_stop_video`, then
-   `browser_close`, so the next group starts from a fresh browser.
+   c. Check each expected outcome on its own: scroll the element into view and take a
+      screenshot (filename `{run_path}/<id>-<n>.png`). Never check outcomes by reading the
+      whole page in one script — the recording then shows nothing of what you checked.
+   End the group with `browser_stop_video`, then `browser_close`, so the next group starts
+   from a fresh browser. Only then write the group's verdicts to report.json, and do any
+   long reasoning: a video that keeps recording while you write shows a still page.
 4. Before every `browser_close`, save the session: `browser_storage_state` with filename
    `{STORAGE_STATE_FILENAME}`. The app may renew its session cookie or tokens as you use it, and
    each launch starts from that file. A scenario that signs out, revokes or replays a
@@ -830,16 +954,15 @@ Verdicts:
 - NOT_APPLICABLE: QS-* scenarios only, for quickstart sections that only make sense in a
   local checkout (installing dependencies, running migrations, starting a dev server). Give
   the reason. Never use it for a section a user could follow on the deployed app.
-
-Write `{run_path}/report.json` (update it after every scenario, so progress survives an
-interruption) in exactly this shape:
+{covered_rule}
+`{run_path}/report.json` has exactly this shape:
 {{"setup": [{{"recording": "setup-<n>.webm", "created": "<the data you created, and how>",
   "evidence": ["<absolute path of each setup script>", ...]}}],
  "scenarios": [{{"id": "<id>", "verdict": "PASS|FAIL|BLOCKED|NOT_APPLICABLE",
   "recording": "<file name of the video this scenario is a chapter of>",
   "steps": ["<what you did>", ...], "observed": "<what you saw>",
   "reason": "<required for BLOCKED/NOT_APPLICABLE>",
-  "evidence": ["<absolute path of each screenshot/trace file you produced>", ...]}}]}}
+  "evidence": ["<absolute path of each screenshot or action transcript>", ...]}}]}}
 Leave "setup" empty if you created no data.
 
 {project_notes}Rules:
@@ -874,9 +997,14 @@ async def run_validation_agent(
         # keeping it out stops a hostile preview page steering it into reading local secrets.
         hooks={
             "PreToolUse": [
-                HookMatcher(matcher="Read|Write", hooks=[_run_dir_scope_hook(run_dir)]),
                 HookMatcher(
-                    matcher=f"{SAVE_SESSION_TOOL}|{CLOSE_BROWSER_TOOL}|{SIGN_IN_TOOL}",
+                    matcher="Read|Write",
+                    hooks=[_run_dir_scope_hook(run_dir, run_dir / MEMBERS_DIRNAME)],
+                ),
+                HookMatcher(
+                    matcher="|".join(
+                        (SAVE_SESSION_TOOL, CLOSE_BROWSER_TOOL, SIGN_IN_TOOL, SWITCH_MEMBER_TOOL)
+                    ),
                     hooks=[_session_save_gate(run_dir)],
                 ),
             ]
@@ -885,18 +1013,7 @@ async def run_validation_agent(
     await stream_query(query(prompt=task, options=options))
 
 
-def checked_report(
-    report_path: Path, scenarios: list[vr.Scenario], run_dir: Path
-) -> tuple[dict | None, list[str]]:
-    report, error = vr.load_report(report_path)
-    if report is None:
-        return None, [error]
-    if problem := vr.setup_problem(report):
-        return report, [f"setup problem: {problem}"]
-    return report, vr.check_report(report, scenarios, run_dir)
-
-
-def escalate(spec_dir: Path, feature: str, sha: str, title: str, body: str) -> None:
+def escalate(spec_dir: Path, feature: str, sha: str, title: str, body: str) -> NoReturn:
     pipeline_status.step(pipeline_status.ESCALATED)
     path = spec_dir / ESCALATION_FILENAME
     write_file(
@@ -904,8 +1021,9 @@ def escalate(spec_dir: Path, feature: str, sha: str, title: str, body: str) -> N
         f"# {title}\n\nFeature: {feature}\nCommit: {sha}\n\n{body}\n\n"
         "## Required Action\n\n"
         "Fix the cause (code, data, or the validation config), commit, and re-run "
-        "`python .claude/agents/ch_6_validate_auto.py` — a new commit is validated from "
-        "scratch. If the verdict itself is wrong, delete "
+        "`python .claude/agents/ch_6_validate_auto.py`. A new commit re-validates only the "
+        "scenarios this one didn't pass, unless spec.md or quickstart.md changed; add "
+        "`--full` to validate them all. If the verdict itself is wrong, delete "
         f"`specs/{feature}/validation/{sha[:12]}/` and re-run to validate this commit again.\n",
     )
     log(f"Human review required → {path}")
@@ -935,8 +1053,78 @@ async def open_pr(spec: str, feature: str, branch: str, spec_dir: Path, run_dir:
 
 
 def finished_report(run_dir: Path, scenarios: list[vr.Scenario]) -> dict | None:
-    report, problems = checked_report(run_dir / "report.json", scenarios, run_dir)
-    return report if report is not None and not problems else None
+    report, _ = vr.load_report(run_dir / "report.json")
+    if report is None or vr.setup_problem(report) or vr.check_report(report, scenarios, run_dir):
+        return None
+    return report
+
+
+def scenario_groups(scenarios: list[vr.Scenario]) -> list[list[vr.Scenario]]:
+    """One group per user story, then the success criteria and quickstart
+    sections, each validated in a fresh agent session: in one session every
+    earlier page snapshot rode along through every later turn (078's 49
+    scenarios ran at 163k context per call)."""
+    groups: dict[str, list[vr.Scenario]] = {}
+    for scenario in scenarios:
+        groups.setdefault(scenario.story or "checks", []).append(scenario)
+    return list(groups.values())
+
+
+def merge_group(before: dict, after: dict | None, group: list[vr.Scenario]) -> tuple[dict, list]:
+    """before with the group's entries, new setup steps and any setup_problem
+    taken from after: what one group's agent wrote into report.json, without
+    anything it changed in other groups' entries. Returns (report, new setup)."""
+    ids = {s.id for s in group}
+    after = after or {}
+    setup = after.get("setup") if isinstance(after.get("setup"), list) else []
+    new_setup = [step for step in setup if step not in before["setup"]]
+    merged = {
+        **before,
+        "setup": before["setup"] + new_setup,
+        "scenarios": [e for e in before["scenarios"] if e.get("id") not in ids]
+        + [e for e in after.get("scenarios", []) if isinstance(e, dict) and e.get("id") in ids],
+    }
+    if problem := vr.setup_problem(after):
+        merged["setup_problem"] = problem
+    return merged, new_setup
+
+
+def group_problems(
+    report: dict, group: list[vr.Scenario], run_dir: Path, setup: list = ()
+) -> list[str]:
+    ids = {s.id for s in group}
+    own = {
+        "setup": list(setup),
+        "scenarios": [e for e in report["scenarios"] if isinstance(e, dict) and e.get("id") in ids],
+    }
+    return vr.check_report(own, group, run_dir, vr.observed_passes(report))
+
+
+def carried_entries(spec_dir: Path, sha: str, scenarios: list[vr.Scenario]) -> list[dict]:
+    """The PASS and NOT_APPLICABLE verdicts of the closest earlier commit of
+    this branch that has a report, unless spec.md or quickstart.md changed
+    since: a fix commit re-validates only what didn't pass, instead of all of
+    078's 49 scenarios. covered_by entries are left to be judged again."""
+    ids = {s.id for s in scenarios}
+    for previous in _git("rev-list", "--max-count=100", "--skip=1", sha).splitlines():
+        report, _ = vr.load_report(spec_dir / "validation" / previous[:12] / "report.json")
+        if report is None or vr.setup_problem(report):
+            continue
+        specs = [str(spec_dir / name) for name in ("spec.md", "quickstart.md")]
+        if _git("diff", "--name-only", previous, sha, "--", *specs):
+            log(f"spec.md or quickstart.md changed since {previous[:12]}: validating everything.")
+            return []
+        carried = [
+            {**e, vr.CARRIED_FROM: e.get(vr.CARRIED_FROM) or previous[:12]}
+            for e in report["scenarios"]
+            if isinstance(e, dict)
+            and e.get("id") in ids
+            and e.get("verdict") in (vr.PASS, vr.NOT_APPLICABLE)
+            and not e.get(vr.COVERED_BY)
+        ]
+        log(f"Carrying {len(carried)} verdict(s) forward from {previous[:12]}.")
+        return carried
+    return []
 
 
 async def produce_report(
@@ -950,66 +1138,98 @@ async def produce_report(
     scenarios: list[vr.Scenario],
     base_url: str,
     run_dir: Path,
+    carried: list[dict] = (),
 ) -> dict:
-    """A report.json that passes check_report, produced by the validation agent
-    with one retry for an incomplete report."""
+    """A report.json that passes check_report: each scenario group validated by
+    a fresh agent, with one retry for an incomplete group. Verdicts already in
+    report.json (a resumed run, or carried from an earlier commit) are kept."""
     report_path = run_dir / "report.json"
-    report, problems = checked_report(report_path, scenarios, run_dir)
-    if report is not None and vr.setup_problem(report):
-        report_path.unlink()
-        report, problems = None, []
+    loaded, _ = vr.load_report(report_path)
+    report = {"setup": [], "scenarios": list(carried), **(loaded or {})}
+    report.pop("setup_problem", None)
+    write_file(report_path, json.dumps(report, indent=2) + "\n")
     pipeline_status.step("preparing browser")
     ensure_browser(config)
     pipeline_status.step("logging in")
     storage_state = login(config, env, base_url, run_dir)
     pipeline_status.step("seeding data")
     seeded = seed(config, env, base_url)
+    command_env = {**env, "VALIDATION_BASE_URL": base_url}
     servers = {"playwright": mcp_server(config, base_url, storage_state, run_dir)}
-    if config.get("disposable_account"):
-        servers["session"] = session_server(config, env, base_url, run_dir)
-    instructions = agent_instructions(
-        scenarios,
-        spec,
-        quickstart or "(none)",
-        _manual_tasks(read_optional(spec_dir / "tasks.md", "")),
-        base_url,
-        run_dir,
-        config.get("agent_notes", ""),
-        seeded,
-        bool(config.get("disposable_account")),
-    )
-    config = {**config, "max_turns": agent_max_turns(config, scenarios)}
-    if not report_path.exists():
-        pipeline_status.step("validating")
-        task = f"Validate feature {feature} on {base_url}."
+    if session := session_server(config, env, base_url, run_dir):
+        servers["session"] = session
+    if actions := config.get("action_commands"):
+        servers["actions"] = command_server("action_commands", actions, command_env, run_dir)
+    manual_tasks = _manual_tasks(read_optional(spec_dir / "tasks.md", ""))
+
+    def instructions(group: list[vr.Scenario]) -> str:
+        return agent_instructions(
+            group,
+            spec,
+            quickstart or "(none)",
+            manual_tasks,
+            base_url,
+            run_dir,
+            config.get("agent_notes", ""),
+            seeded,
+            bool(config.get("disposable_account")),
+            members(run_dir),
+            actions,
+        )
+
+    pending = [s for s in scenarios if group_problems(report, [s], run_dir)]
+    for group in scenario_groups(pending):
+        report = await validate_group(
+            report, group, instructions(group), config, servers, spec_dir, feature, sha,
+            base_url, run_dir,
+        )  # fmt: skip
+    if operator_pending(config, report):
+        report = await run_operator_phase(
+            config, command_env, spec, seeded, scenarios, run_dir, report
+        )
+    return report
+
+
+async def validate_group(
+    report: dict,
+    group: list[vr.Scenario],
+    instructions: str,
+    config: dict,
+    servers: dict,
+    spec_dir: Path,
+    feature: str,
+    sha: str,
+    base_url: str,
+    run_dir: Path,
+) -> dict:
+    report_path = run_dir / "report.json"
+    ids = ", ".join(s.id for s in group)
+    config = {**config, "max_turns": agent_max_turns(config, group)}
+    task = f"Validate {ids} on {base_url}."
+    start = report
+    for attempt in (1, 2):
+        pipeline_status.step("validating" if attempt == 1 else "completing report")
         await _run_until_out_of_turns(instructions, task, config, servers, run_dir)
-        report, problems = checked_report(report_path, scenarios, run_dir)
+        report, new_setup = merge_group(start, vr.load_report(report_path)[0], group)
+        write_file(report_path, json.dumps(report, indent=2) + "\n")
         _escalate_setup_problem(spec_dir, feature, sha, base_url, report)
-    if problems:
-        log(f"Report incomplete ({len(problems)} problem(s)); asking the agent to finish it.")
-        pipeline_status.step("completing report")
+        problems = group_problems(report, group, run_dir, new_setup)
+        if not problems:
+            return report
+        log(f"Report for {ids} incomplete ({len(problems)} problem(s)).")
         task = (
             "Your report.json is incomplete or invalid. Fix exactly these problems — "
             "re-running a scenario (with a fresh recording) where evidence is missing — "
             "and leave correct entries alone:\n- " + "\n- ".join(problems)
         )
-        await _run_until_out_of_turns(instructions, task, config, servers, run_dir)
-        report, problems = checked_report(report_path, scenarios, run_dir)
-    if problems:
-        escalate(
-            spec_dir,
-            feature,
-            sha,
-            "Validation Report Invalid",
-            "The validation agent's report is still incomplete after one retry, so it "
-            "can't be used as evidence:\n\n" + "\n".join(f"- {p}" for p in problems),
-        )
-    if operator_pending(config, report):
-        probe_env = {**env, "VALIDATION_BASE_URL": base_url}
-        report = await run_operator_phase(
-            config, probe_env, spec, seeded, scenarios, run_dir, report
-        )
-    return report
+    escalate(
+        spec_dir,
+        feature,
+        sha,
+        "Validation Report Invalid",
+        "The validation agent's report is still incomplete after one retry, so it "
+        "can't be used as evidence:\n\n" + "\n".join(f"- {p}" for p in problems),
+    )
 
 
 def agent_max_turns(config: dict, scenarios: list[vr.Scenario]) -> int:
@@ -1056,17 +1276,19 @@ def operator_pending(config: dict, report: dict) -> bool:
     )
 
 
-def _next_transcript(run_dir: Path) -> Path:
-    taken = {p.name for p in run_dir.glob(vr.PROBE_TRANSCRIPT_GLOB)}
+def _next_transcript(run_dir: Path, prefix: str) -> Path:
+    taken = {p.name for p in run_dir.glob(f"{prefix}-*.txt")}
     n = len(taken) + 1
-    while f"probe-{n}.txt" in taken:
+    while f"{prefix}-{n}.txt" in taken:
         n += 1
-    return run_dir.resolve() / f"probe-{n}.txt"
+    return run_dir.resolve() / f"{prefix}-{n}.txt"
 
 
-def run_probe(command: str, args: list[str], env: dict, run_dir: Path) -> tuple[Path, str]:
-    """Run one project probe with the agent's arguments, each shell-quoted, and
-    save the transcript the agent must cite: its only evidence is what the
+def run_probe(
+    command: str, args: list[str], env: dict, run_dir: Path, prefix: str = "probe"
+) -> tuple[Path, str]:
+    """Run one project command with the agent's arguments, each shell-quoted,
+    and save the transcript the agent must cite: its only evidence is what the
     harness itself recorded, not the agent's account of it."""
     line = " ".join([command, *(shlex.quote(a) for a in args)])
     try:
@@ -1081,16 +1303,19 @@ def run_probe(command: str, args: list[str], env: dict, run_dir: Path) -> tuple[
         status, output = f"exit {result.returncode}", result.stdout + result.stderr
     except subprocess.TimeoutExpired:
         status, output = f"timed out after {PROBE_TIMEOUT_S}s", ""
-    transcript = _next_transcript(run_dir)
+    transcript = _next_transcript(run_dir, prefix)
     write_file(transcript, f"$ {line}\n{status}\n{output}")
     return transcript, f"{status}\n{output[:PROBE_OUTPUT_LIMIT]}"
 
 
-def probe_server(commands: dict, env: dict, run_dir: Path) -> dict:
+def command_server(key: str, commands: dict, env: dict, run_dir: Path) -> dict:
+    """The tool that runs the project's `key` commands (see COMMAND_KINDS)."""
+    server, tool_name, prefix = COMMAND_KINDS[key]
+
     @tool(
-        "run_probe",
-        "Run one of the project's probe commands with the given arguments. Returns its exit "
-        "status and output, and the path of the transcript to cite as evidence.",
+        tool_name,
+        f"Run one of the project's {prefix} commands with the given arguments. Returns its "
+        "exit status and output, and the path of the transcript to cite as evidence.",
         {
             "type": "object",
             "properties": {
@@ -1100,28 +1325,29 @@ def probe_server(commands: dict, env: dict, run_dir: Path) -> dict:
             "required": ["name"],
         },
     )
-    async def probe(params: dict) -> dict:
+    async def run_command(params: dict) -> dict:
         name = params.get("name")
         if name not in commands:
-            return {
-                "content": [{"type": "text", "text": f"No probe named {name!r}."}],
-                "is_error": True,
-            }
+            return _text_result(f"No {prefix} named {name!r}.", True)
         args = [str(a) for a in params.get("args") or []]
         transcript, output = await asyncio.to_thread(
-            run_probe, commands[name]["command"], args, env, run_dir
+            run_probe, commands[name]["command"], args, env, run_dir, prefix
         )
-        log(f"Probe {name} {' '.join(args)[:120]} → {transcript.name}")
-        return {"content": [{"type": "text", "text": f"Transcript: {transcript}\n{output}"}]}
+        log(f"{prefix.capitalize()} {name} {' '.join(args)[:120]} → {transcript.name}")
+        return _text_result(f"Transcript: {transcript}\n{output}")
 
-    return create_sdk_mcp_server("probes", tools=[probe])
+    return create_sdk_mcp_server(server, tools=[run_command])
+
+
+def _command_list(commands: dict) -> str:
+    return "\n".join(f"- {name}: {c['description']}" for name, c in commands.items())
 
 
 def operator_instructions(
     commands: dict, blocked_entries: list[dict], spec: str, seeded: str, run_dir: Path, notes: str
 ) -> str:
     run_path = run_dir.resolve()
-    probes = "\n".join(f"- {name}: {c['description']}" for name, c in commands.items())
+    probes = _command_list(commands)
     entries = json.dumps(blocked_entries, indent=2)
     project_notes = f"--- PROJECT NOTES ---\n{notes.strip()}\n\n" if notes.strip() else ""
     seeded_data = (
@@ -1186,7 +1412,7 @@ async def run_operator_phase(
         ),
         tools=["Read", "Write"],
         allowed_tools=["Read", "Write", PROBE_TOOL],
-        mcp_servers={"probes": probe_server(commands, env, run_dir)},
+        mcp_servers={"probes": command_server("probe_commands", commands, env, run_dir)},
         setting_sources=[],
         model=ollama.load_claude_generation_model("validate"),
         max_turns=config.get("probe_max_turns", DEFAULT_PROBE_MAX_TURNS),
@@ -1448,7 +1674,157 @@ def post_usage_report(pr_number: int, feature: str) -> None:
     log(f"Token-usage comment {outcome}.")
 
 
-async def run(feature: str):
+class Failed(NamedTuple):
+    sha: str
+    pr: dict
+    report: dict
+    run_dir: Path
+    base_url: str
+
+
+def fix_agent_definition(
+    failures: list[dict], spec: str, plan: str, feature: str, diagnosis: Path, model: str | None
+) -> AgentDefinition:
+    return AgentDefinition(
+        description="Diagnoses and fixes the FAIL verdicts of deployed validation.",
+        model=model,
+        prompt=f"""You are the Validation Fix Agent for a spec-kit project. Deployed validation on a
+preview found the FAIL verdicts below: behaviour contradicting the spec, observed in a real
+browser or by a probe. You fix real bugs, in this order and no other:
+
+1. Analyse. Read each entry's steps, observed and evidence (screenshots can be read as images,
+   transcripts as text), then the code involved, and find the root cause. Write your diagnosis
+   to {diagnosis.resolve()} before you change any code: for each FAIL, the root cause and the
+   evidence that shows it, or why it isn't a code bug.
+2. Failing test. Write a test that reproduces the bug and fails for that reason against the
+   current code. Run it, save the failing output to
+   specs/{feature}/test-results/<scenario id>-validation-red.txt, and commit both.
+3. Fix. Make the minimum change that makes it pass, run it and the project's typecheck
+   (constitution, CI Requirements), and commit.
+
+When a FAIL isn't a code bug — the spec itself is in question, the scenario or its seeded data
+is wrong, or the preview misbehaved — change nothing for it and say so in the diagnosis. A
+human decides those.
+
+--- FAIL VERDICTS ---
+{json.dumps(failures, indent=2)}
+
+--- CONSTITUTION ---
+{ollama.agent_constitution("implement")}
+
+--- SPEC ---
+{spec}
+
+--- PLAN ---
+{plan}
+
+Key rules:
+- Never change spec.md, plan.md, tasks.md or the validation fixtures.
+- Don't push. The stage pushes your commits and validates them on a new preview.
+{FIX_AGENT_GIT_AND_EXTERNAL_SYSTEM_GUARDRAILS}
+""",
+        tools=list(local_agent_loop.AUTHORING_TOOLS),
+    )
+
+
+async def fix_failures(config: dict, spec_dir: Path, feature: str, failed: Failed) -> bool:
+    """With validation.fix_rounds set, have an agent diagnose the FAIL verdicts,
+    reproduce each in a failing test and fix it, and post its diagnosis on the
+    PR. Only while the PR is still a draft: a PR marked ready is under human
+    review, and gets no commits from here. True when the agent committed."""
+    fails = [e for e in failed.report["scenarios"] if e.get("verdict") == vr.FAIL]
+    if not fails:
+        return False
+    if not failed.pr.get("isDraft"):
+        log("Not fixing the FAIL verdicts: the PR is no longer a draft, so a human reviews it.")
+        return False
+    pipeline_status.step("fixing failures")
+    log(f"Fix loop: {len(fails)} FAIL verdict(s) to diagnose and fix.")
+    diagnosis = failed.run_dir / FIX_DIAGNOSIS_FILENAME
+    spec = read_file(spec_dir / "spec.md")
+    plan = read_optional(spec_dir / "plan.md", "(none)")
+    await local_agent_loop.run_agent(
+        log,
+        "validate",
+        "validation-fix-agent",
+        lambda model: fix_agent_definition(fails, spec, plan, feature, diagnosis, model),
+        f"Diagnose and fix the FAIL verdicts of feature {feature}'s deployed validation.",
+    )
+    text = read_optional(diagnosis, "").strip() or "(The fix agent wrote no diagnosis.)"
+    marker = f"<!-- ch-6-validate-fix sha={failed.sha} -->"
+    try:
+        github_pr.post_comment_once(
+            failed.pr["number"],
+            f"{marker}\n## Fix for deployed-validation failures — `{failed.sha[:12]}`\n\n{text}",
+            marker,
+        )
+    except github_pr.GitHubError as e:
+        log(f"WARNING: couldn't post the fix diagnosis: {e}")
+    if _git("rev-parse", "HEAD") == failed.sha:
+        log("The fix agent committed nothing; see its diagnosis.")
+        return False
+    return True
+
+
+async def validate_head(config: dict, spec_dir: Path, feature: str, branch: str, full: bool):
+    """Validate the commit at HEAD and post its report. Returns None when every
+    scenario passed (or had already), else what failed."""
+    if config.get("fixtures_dir"):
+        await prepare_fixtures(config, spec_dir, feature)
+    sha = _git("rev-parse", "HEAD")
+    if already_validated(spec_dir, sha):
+        log(f"{sha[:12]} already passed validation. No further action taken.")
+        return None
+    clear_stage_complete(spec_dir, STAGE)
+    (spec_dir / ESCALATION_FILENAME).unlink(missing_ok=True)
+
+    run_dir = spec_dir / "validation" / sha[:12]
+    run_dir.mkdir(parents=True, exist_ok=True)
+    spec = read_file(spec_dir / "spec.md")
+    quickstart = read_optional(spec_dir / "quickstart.md", "")
+    scenarios = vr.extract_scenarios(spec, quickstart)
+    if not scenarios:
+        _fail("spec.md has no acceptance scenarios or success criteria to validate.")
+    log(f"{len(scenarios)} scenario(s) to validate: {', '.join(s.id for s in scenarios)}")
+
+    pr = await open_pr(spec, feature, branch, spec_dir, run_dir)
+    if (report := finished_report(run_dir, scenarios)) and not operator_pending(config, report):
+        base_url = (run_dir / "base-url").read_text(encoding="utf-8").strip()
+    else:
+        carried = [] if full else carried_entries(spec_dir, sha, scenarios)
+        env = hook_env(feature, sha, branch, pr["number"], spec_dir, run_dir)
+        with environment_lock(config, env):
+            pipeline_status.step("waiting for deploy")
+            base_url = deploy(config, env, run_dir)
+            log(f"Deployed: {base_url}")
+            report = await produce_report(
+                config, env, spec_dir, feature, sha, spec, quickstart, scenarios, base_url,
+                run_dir, carried,
+            )  # fmt: skip
+
+    log(f"Verdicts from report.json: {verdict_counts(report)}")
+    markdown = vr.render_markdown(report, scenarios, sha, base_url, run_dir)
+    markdown += fixtures_note(config, spec_dir)
+    write_file(run_dir / "report.md", markdown)
+    pipeline_status.step("posting report")
+    try:
+        posted = github_pr.post_comment_once(pr["number"], markdown, vr.comment_marker(sha))
+    except github_pr.GitHubError as e:
+        _fail(str(e))
+    log("Report posted to the PR." if posted else "Report already on the PR.")
+    post_usage_report(pr["number"], feature)
+
+    if vr.needs_attention(report):
+        return Failed(sha, pr, report, run_dir, base_url)
+    write_complete_marker(spec_dir, sha)
+    log(
+        f"All scenarios validated. Review the recordings in {run_dir}/, then mark "
+        f"{pr['url']} ready for review."
+    )
+    return None
+
+
+async def run(feature: str, full: bool = False):
     spec_dir = Path(f"specs/{feature}")
     setup_log_file(spec_dir / f"{AGENT_NAME}.log")
     log(f"Starting ch-6-validate-auto for feature: {feature}")
@@ -1468,69 +1844,37 @@ async def run(feature: str):
             f"the checked-out branch is {branch}, not {feature}, so this run would commit to, "
             f"push and report on {branch}'s PR. Check out {feature} and re-run."
         )
-    if config.get("fixtures_dir"):
-        await prepare_fixtures(config, spec_dir, feature)
-    sha = _git("rev-parse", "HEAD")
-    if already_validated(spec_dir, sha):
-        log(f"{sha[:12]} already passed validation. No further action taken.")
-        return
-    clear_stage_complete(spec_dir, STAGE)
-    (spec_dir / ESCALATION_FILENAME).unlink(missing_ok=True)
+    rounds = config.get("fix_rounds", 0)
+    for fix_round in range(rounds + 1):
+        failed = await validate_head(config, spec_dir, feature, branch, full and fix_round == 0)
+        if failed is None:
+            return
+        if fix_round == rounds or not await fix_failures(config, spec_dir, feature, failed):
+            break
+        log(f"Fix round {fix_round + 1}/{rounds} committed; validating the new commit.")
+        preflight(spec_dir)
 
-    run_dir = spec_dir / "validation" / sha[:12]
-    run_dir.mkdir(parents=True, exist_ok=True)
-    spec = read_file(spec_dir / "spec.md")
-    quickstart = read_optional(spec_dir / "quickstart.md", "")
-    scenarios = vr.extract_scenarios(spec, quickstart)
-    if not scenarios:
-        _fail("spec.md has no acceptance scenarios or success criteria to validate.")
-    log(f"{len(scenarios)} scenario(s) to validate: {', '.join(s.id for s in scenarios)}")
-
-    pr = await open_pr(spec, feature, branch, spec_dir, run_dir)
-    if (report := finished_report(run_dir, scenarios)) and not operator_pending(config, report):
-        base_url = (run_dir / "base-url").read_text(encoding="utf-8").strip()
-    else:
-        env = hook_env(feature, sha, branch, pr["number"], spec_dir, run_dir)
-        with environment_lock(config, env):
-            pipeline_status.step("waiting for deploy")
-            base_url = deploy(config, env, run_dir)
-            log(f"Deployed: {base_url}")
-            report = await produce_report(
-                config, env, spec_dir, feature, sha, spec, quickstart, scenarios, base_url, run_dir
-            )
-
-    log(f"Verdicts from report.json: {verdict_counts(report)}")
-    markdown = vr.render_markdown(report, scenarios, sha, base_url, run_dir)
-    markdown += fixtures_note(config, spec_dir)
-    write_file(run_dir / "report.md", markdown)
-    pipeline_status.step("posting report")
-    try:
-        posted = github_pr.post_comment_once(pr["number"], markdown, vr.comment_marker(sha))
-    except github_pr.GitHubError as e:
-        _fail(str(e))
-    log("Report posted to the PR." if posted else "Report already on the PR.")
-    post_usage_report(pr["number"], feature)
-
-    if failing := vr.needs_attention(report):
-        escalate(
-            spec_dir,
-            feature,
-            sha,
-            "Validation Failed",
-            f"{len(failing)} scenario(s) did not pass on {base_url}:\n\n"
-            + "\n".join(
-                f"- **{e['id']}** {e['verdict']}: {e.get('reason') or e.get('observed', '')}"
-                for e in failing
-            )
-            + f"\n\nRecordings: `{run_dir}/`. Full report: `{run_dir}/report.md`.",
+    failing = vr.needs_attention(failed.report)
+    diagnosis = failed.run_dir / FIX_DIAGNOSIS_FILENAME
+    escalate(
+        spec_dir,
+        feature,
+        failed.sha,
+        "Validation Failed",
+        f"{len(failing)} scenario(s) did not pass on {failed.base_url}:\n\n"
+        + "\n".join(
+            f"- **{e['id']}** {e['verdict']}: {e.get('reason') or e.get('observed', '')}"
+            for e in failing
         )
-
-    write_complete_marker(spec_dir, sha)
-    log(
-        f"All scenarios validated. Review the recordings in {run_dir}/, then mark "
-        f"{pr['url']} ready for review."
+        + f"\n\nRecordings: `{failed.run_dir}/`. Full report: `{failed.run_dir}/report.md`."
+        + (f" Fix agent's diagnosis: `{diagnosis}`." if diagnosis.exists() else ""),
     )
 
 
 if __name__ == "__main__":
-    run_cli(AGENT_NAME, "Deployed-validation orchestrator", run)
+    run_cli(
+        AGENT_NAME,
+        "Deployed-validation orchestrator",
+        run,
+        {"full": "Validate every scenario, not only those an earlier commit didn't pass."},
+    )

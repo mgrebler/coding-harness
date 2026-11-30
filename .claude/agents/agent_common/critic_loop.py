@@ -768,10 +768,16 @@ _MAX_LIMIT_WAIT = timedelta(hours=6)
 _LIMIT_RESET_MARGIN = timedelta(minutes=2)
 
 
-def run_cli(agent_name: str, description: str, run_coro: Callable[[str], Awaitable]) -> None:
+def run_cli(
+    agent_name: str,
+    description: str,
+    run_coro: Callable[..., Awaitable],
+    flags: dict[str, str] | None = None,
+) -> None:
     """
     Shared entrypoint for the async *-auto.py orchestrators: parses --feature
-    (falling back to the current git branch), then runs run_coro(feature) via
+    (falling back to the current git branch) and any boolean flags ({name:
+    help}, passed on as keyword arguments), then runs run_coro(feature) via
     asyncio.run. Callers still need `if __name__ == "__main__": run_cli(...)`.
     On a usage limit with a reset time under 6 hours away it waits for the reset
     and runs the stage again (up to 3 times); a crashed Claude Code session
@@ -781,7 +787,10 @@ def run_cli(agent_name: str, description: str, run_coro: Callable[[str], Awaitab
     parser.add_argument(
         "--feature", help="Feature folder name (derived from git branch if omitted)"
     )
+    for name, help_text in (flags or {}).items():
+        parser.add_argument(f"--{name}", action="store_true", help=help_text)
     args = parser.parse_args()
+    options = {name: getattr(args, name) for name in flags or {}}
 
     feature = args.feature or git.get_feature_from_branch(agent_name)
     if stage := re.fullmatch(r"ch-\d+-(\w+)-auto", agent_name):
@@ -793,7 +802,7 @@ def run_cli(agent_name: str, description: str, run_coro: Callable[[str], Awaitab
     # Every stage resumes where it stopped, so running it again is how it continues.
     while True:
         try:
-            asyncio.run(run_coro(feature))
+            asyncio.run(run_coro(feature, **options))
             return
         except console.SessionLimitError as e:
             log(f"PAUSED — hit a Claude usage/session limit: {e}")

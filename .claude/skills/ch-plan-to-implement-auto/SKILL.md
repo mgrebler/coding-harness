@@ -38,7 +38,11 @@ To target a specific feature, pass `--feature <name>`:
 python .claude/agents/ch_plan_to_implement_auto.py --feature 016-my-feature
 ```
 
-Wait for the script to complete and relay its output to the user.
+Run it in the background (the Bash tool's `run_in_background`) and wait for its completion
+notification, then relay its output to the user. Don't poll its log or output while it runs: it
+can wait a long time for a deploy or a shared environment's lock, and each check re-reads this
+whole session (one feature's checks cost a quarter of its validate stage). Its current step is in
+the status line.
 
 ---
 

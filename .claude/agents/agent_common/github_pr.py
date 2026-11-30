@@ -46,7 +46,7 @@ def push_branch() -> None:
 
 
 def find_pr(branch: str) -> dict | None:
-    result = _run(["gh", "pr", "view", branch, "--json", "number,url,body,baseRefName"])
+    result = _run(["gh", "pr", "view", branch, "--json", "number,url,body,baseRefName,isDraft"])
     if result.returncode == 0:
         return json.loads(result.stdout)
     if "no pull requests found" in result.stderr.lower():

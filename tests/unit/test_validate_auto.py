@@ -7,6 +7,7 @@ No LLM calls, no browser."""
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -389,12 +390,15 @@ class _RunCase(_ProjectCase):
 
         return agent, calls
 
-    def _run(self, agent, config=CONFIG):
+    def _run(self, agent, config=CONFIG, git=None, draft=False, **run_args):
         pr = {"number": 5, "url": "https://gh/pr/5", "body": "", "baseRefName": "main"}
+        pr["isDraft"] = draft
         with (
             patch.object(va, "preflight", return_value=config),
             patch.object(
-                va, "_git", side_effect=lambda *a: SHA if a == ("rev-parse", "HEAD") else FEATURE
+                va,
+                "_git",
+                side_effect=git or (lambda *a: SHA if a == ("rev-parse", "HEAD") else FEATURE),
             ),
             patch.object(va.github_pr, "push_branch") as push,
             patch.object(va.github_pr, "find_pr", return_value=None),
@@ -410,7 +414,7 @@ class _RunCase(_ProjectCase):
             patch.object(va, "log"),
         ):
             try:
-                asyncio.run(va.run(FEATURE))
+                asyncio.run(va.run(FEATURE, **run_args))
                 exited = None
             except SystemExit as e:
                 exited = e.code
@@ -1076,3 +1080,220 @@ class TestDisposableAccount(_RunCase):
         self.assertIsNotNone(
             va._config_problem({**CONFIG, "disposable_account": "yes"}, self.spec_dir)
         )
+
+
+SPEC_TWO_STORIES = (
+    SPEC
+    + """
+### User Story 2 - Share (Priority: P2)
+
+**Acceptance Scenarios**:
+
+1. **Given** a saved search, **When** I share it, **Then** a link is copied
+
+## Success Criteria
+
+- **SC-001**: A saved search is one click away
+"""
+)
+
+
+def _ids(task):
+    return [word.rstrip(",") for word in task.split() if word[:2] in ("US", "SC")]
+
+
+class TestScenarioGroups(_RunCase):
+    """078: one session for 49 scenarios ran at 163k context per call."""
+
+    def setUp(self):
+        super().setUp()
+        (self.spec_dir / "spec.md").write_text(SPEC_TWO_STORIES)
+
+    def _agent(self, verdicts=None):
+        """Writes only its own group's entries, as if it overwrote report.json."""
+        calls = []
+
+        async def agent(instructions, task, config, mcp, run_dir):
+            calls.append((task, instructions))
+            entries = []
+            for sid in _ids(task):
+                verdict = (verdicts or {}).get(sid, "PASS")
+                entry = {"id": sid, "verdict": verdict, "observed": "ok"}
+                if sid == "SC-001":
+                    entry["covered_by"] = ["US1-AS1"]
+                else:
+                    (run_dir / f"{sid}.webm").write_bytes(b"x")
+                entries.append(entry)
+            (run_dir / "report.json").write_text(json.dumps({"scenarios": entries}))
+
+        return agent, calls
+
+    def test_each_story_and_the_criteria_get_a_fresh_agent(self):
+        agent, calls = self._agent()
+        self.assertIsNone(self._run(agent)[0])
+        self.assertEqual([_ids(t) for t, _ in calls], [["US1-AS1"], ["US2-AS1"], ["SC-001"]])
+        self.assertNotIn("US2-AS1:", calls[0][1])
+        self.assertIn("covered_by", calls[2][1])
+        self.assertNotIn("covered_by", calls[0][1])
+        report = json.loads((self.spec_dir / "validation" / SHA[:12] / "report.json").read_text())
+        self.assertEqual(
+            sorted(e["id"] for e in report["scenarios"]), ["SC-001", "US1-AS1", "US2-AS1"]
+        )
+
+    def test_a_fix_commit_revalidates_only_what_did_not_pass(self):
+        agent, _ = self._agent({"US2-AS1": "FAIL"})
+        self.assertEqual(self._run(agent)[0], 1)
+        fixed = "d" * 40
+
+        def git(*args):
+            if args == ("rev-parse", "HEAD"):
+                return fixed
+            if args[0] == "rev-list":
+                return SHA
+            return "" if args[0] == "diff" else FEATURE
+
+        agent, calls = self._agent()
+        self.assertIsNone(self._run(agent, git=git)[0])
+        self.assertEqual([_ids(t) for t, _ in calls], [["US2-AS1"], ["SC-001"]])
+        report = json.loads((self.spec_dir / "validation" / fixed[:12] / "report.json").read_text())
+        carried = next(e for e in report["scenarios"] if e["id"] == "US1-AS1")
+        self.assertEqual(carried["carried_from"], SHA[:12])
+
+        agent, calls = self._agent()
+        self.spec_dir.joinpath(va.STAGE + "-auto-complete").unlink()
+        shutil.rmtree(self.spec_dir / "validation" / fixed[:12])
+        self.assertIsNone(self._run(agent, git=git, full=True)[0])
+        self.assertEqual(len(calls), 3)
+
+
+class TestMemberSwitching(unittest.TestCase):
+    """081: switching members meant retyping a 2 KB refresh token (40-58 s each),
+    and the Owner's session was lost on the way back."""
+
+    def test_switching_swaps_session_files_and_back(self):
+        with tempfile.TemporaryDirectory() as d:
+            run_dir = Path(d)
+            members = run_dir / va.MEMBERS_DIRNAME
+            members.mkdir()
+            (members / f"early{va.MEMBER_STATE_SUFFIX}").write_text("early-session")
+            state = run_dir / va.STORAGE_STATE_FILENAME
+            state.write_text("owner-session")
+            self.assertEqual(va.members(run_dir), ["early"])
+            self.assertIsNotNone(va.session_server({}, {}, "https://p", run_dir))
+            va.switch_session(run_dir, va.PRIMARY_MEMBER, "early")
+            self.assertEqual(state.read_text(), "early-session")
+            state.write_text("early-renewed")
+            va.switch_session(run_dir, "early", va.PRIMARY_MEMBER)
+            self.assertEqual(state.read_text(), "owner-session")
+            self.assertEqual(
+                (members / f"early{va.MEMBER_STATE_SUFFIX}").read_text(), "early-renewed"
+            )
+
+    def test_no_session_tools_without_members_or_a_disposable_account(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(va.session_server({}, {}, "https://p", Path(d)))
+
+    def test_a_switch_waits_for_the_session_to_be_saved(self):
+        with tempfile.TemporaryDirectory() as d:
+            hook = va._session_save_gate(Path(d))
+            call = TestSessionSaveGate._call
+            self.assertEqual(call(self, hook, va.SWITCH_MEMBER_TOOL), "deny")
+            call(self, hook, va.SAVE_SESSION_TOOL, filename=va.STORAGE_STATE_FILENAME)
+            self.assertEqual(call(self, hook, va.SWITCH_MEMBER_TOOL), "allow")
+            self.assertEqual(
+                call(self, hook, va.SAVE_SESSION_TOOL, filename=va.STORAGE_STATE_FILENAME), "deny"
+            )
+            self.assertEqual(call(self, hook, va.CLOSE_BROWSER_TOOL), "allow")
+
+    def test_member_sessions_are_hidden_from_the_agent(self):
+        hook = va._run_dir_scope_hook(Path("/run"), Path("/run/members"))
+        result = asyncio.run(hook({"tool_input": {"file_path": "/run/members/a.json"}}, 1, None))
+        self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
+
+
+class TestActionCommands(_RunCase):
+    """078 US3: 10 scenarios needed an email to arrive after the family acted."""
+
+    def test_the_browser_agent_gets_the_actions(self):
+        config = {
+            **CONFIG,
+            "action_commands": {"deliver": {"command": "echo", "description": "Send"}},
+        }
+        servers = []
+
+        async def agent(instructions, task, config, mcp, run_dir):
+            servers.append((sorted(mcp), instructions))
+            (run_dir / "US1-AS1.webm").write_bytes(b"x")
+            entries = [{"id": "US1-AS1", "verdict": "PASS", "observed": "ok"}]
+            (run_dir / "report.json").write_text(json.dumps({"scenarios": entries}))
+
+        self.assertIsNone(self._run(agent, config=config)[0])
+        self.assertEqual(servers[0][0], ["actions", "playwright"])
+        self.assertIn("- deliver: Send", servers[0][1])
+        bad = {**CONFIG, "action_commands": {"deliver": {"command": "echo"}}}
+        self.assertIn("action_commands", va._config_problem(bad, self.spec_dir))
+
+    def test_action_transcripts_are_not_probe_evidence(self):
+        with tempfile.TemporaryDirectory() as d:
+            transcript, _ = va.run_probe("echo", ["x"], dict(os.environ), Path(d), "action")
+        self.assertEqual(transcript.name, "action-1.txt")
+
+
+FAILING = {"scenarios": [{"id": "US1-AS1", "verdict": "FAIL", "observed": "gone", "record": 1}]}
+PASSING = {"scenarios": [{"id": "US1-AS1", "verdict": "PASS", "observed": "ok", "record": 1}]}
+
+
+class TestFixLoop(_RunCase):
+    def _fixing(self, commits):
+        heads = iter([SHA, "e" * 40])
+        head = {"sha": next(heads)}
+        self.fix_prompts = []
+
+        async def fake_run_agent(_log, stage, name, make_agent, prompt):
+            self.fix_prompts.append(make_agent(None).prompt)
+            run_dir = self.spec_dir / "validation" / head["sha"][:12]
+            (run_dir / va.FIX_DIAGNOSIS_FILENAME).write_text("Root cause: the list query drops it.")
+            if commits:
+                head["sha"] = next(heads)
+
+        def git(*args):
+            if args == ("rev-parse", "HEAD"):
+                return head["sha"]
+            return "" if args[0] in ("rev-list", "diff") else FEATURE
+
+        return git, patch.object(va.local_agent_loop, "run_agent", side_effect=fake_run_agent)
+
+    def test_a_fix_commit_is_validated_again(self):
+        git, fix = self._fixing(commits=True)
+        agent, calls = self._agent_writing(FAILING, PASSING)
+        with fix, patch.object(va.ollama, "agent_constitution", return_value="c"):
+            exited, _, _, comment = self._run(
+                agent, config={**CONFIG, "fix_rounds": 1}, git=git, draft=True
+            )
+        self.assertIsNone(exited)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("Write your diagnosis", self.fix_prompts[0])
+        self.assertIn("Root cause", comment.call_args_list[1][0][1])
+
+    def test_no_commit_or_a_ready_pr_escalates(self):
+        for commits, draft in ((False, True), (True, False)):
+            with self.subTest(commits=commits, draft=draft):
+                shutil.rmtree(self.spec_dir / "validation", ignore_errors=True)
+                git, fix = self._fixing(commits)
+                agent, _ = self._agent_writing(FAILING, PASSING)
+                with (
+                    fix as run_agent,
+                    patch.object(va.ollama, "agent_constitution", return_value=""),
+                ):
+                    exited, *_ = self._run(
+                        agent, config={**CONFIG, "fix_rounds": 1}, git=git, draft=draft
+                    )
+                self.assertEqual(exited, 1)
+                self.assertEqual(run_agent.call_count, int(draft))
+
+    def test_off_unless_configured(self):
+        git, fix = self._fixing(commits=True)
+        with fix as run_agent:
+            exited, *_ = self._run(self._agent_writing(FAILING)[0], git=git, draft=True)
+        self.assertEqual(exited, 1)
+        run_agent.assert_not_called()

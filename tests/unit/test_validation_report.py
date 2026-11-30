@@ -223,6 +223,53 @@ class TestCheckReport(unittest.TestCase):
         self.assertTrue(any("MAYBE" in p for p in problems))
 
 
+class TestCoveredAndCarried(unittest.TestCase):
+    """078: 14 of 49 scenarios were success criteria and quickstart sections, many
+    restating acceptance scenarios; and every fix commit re-ran all 49."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.run_dir = Path(self.tmp.name) / "new"
+        self.run_dir.mkdir()
+        self.scenarios = [vr.Scenario("US1-AS1", "a"), vr.Scenario("SC-001", "b")]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _check(self, as1, sc):
+        return vr.check_report({"scenarios": [as1, sc]}, self.scenarios, self.run_dir)
+
+    def test_a_criterion_can_cite_acceptance_scenarios_that_passed(self):
+        (self.run_dir / "US1-AS1.webm").write_bytes(b"x")
+        passed = {"id": "US1-AS1", "verdict": "PASS", "observed": "saw it"}
+        covered = {"id": "SC-001", "verdict": "PASS", "observed": "AS1 shows it"}
+        self.assertEqual(self._check(passed, {**covered, "covered_by": ["US1-AS1"]}), [])
+        failed = {**passed, "verdict": "FAIL"}
+        problems = self._check(failed, {**covered, "covered_by": ["US1-AS1"]})
+        self.assertIn("SC-001: covered_by cites US1-AS1, which did not PASS", problems)
+
+    def test_only_criteria_and_quickstart_can_be_covered(self):
+        entry = {"id": "US1-AS1", "verdict": "PASS", "observed": "x", "covered_by": ["SC-001"]}
+        problems = vr.entry_problems(entry, self.scenarios[0], self.run_dir, {"SC-001"})
+        self.assertIn("only success criteria and quickstart sections", problems[0])
+
+    def test_a_carried_verdict_keeps_its_recording_in_the_earlier_run(self):
+        earlier = self.run_dir.parent / "abc123"
+        earlier.mkdir()
+        (earlier / "US1-AS1.webm").write_bytes(b"x")
+        entry = {"id": "US1-AS1", "verdict": "PASS", "observed": "saw it"}
+        self.assertTrue(vr.entry_problems(entry, self.scenarios[0], self.run_dir))
+        carried = {**entry, "carried_from": "abc123"}
+        self.assertEqual(vr.entry_problems(carried, self.scenarios[0], self.run_dir), [])
+        markdown = vr.render_markdown(
+            {"scenarios": [carried, {"id": "SC-001", "verdict": "PASS", "observed": "o",
+                                     "covered_by": ["US1-AS1"]}]},
+            self.scenarios, "f" * 40, "https://p", self.run_dir,
+        )  # fmt: skip
+        self.assertIn("(passed on `abc123`)", markdown)
+        self.assertIn("covered by US1-AS1", markdown)
+
+
 class TestLoadReport(unittest.TestCase):
     def test_missing_and_malformed(self):
         with tempfile.TemporaryDirectory() as d:

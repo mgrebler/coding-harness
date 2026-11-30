@@ -679,11 +679,15 @@ For the commit at HEAD, `ch_6_validate_auto.py`:
    (`US<n>-AS<m>`), every success criterion (`SC-NNN`), and every `##` section of `quickstart.md`
    (`QS-<n>`).
 5. Runs a Claude validation agent with the [Playwright MCP](https://github.com/microsoft/playwright-mcp)
-   server (headless, isolated, navigation limited to the preview's origin). Any test data it needs
+   server (headless, isolated, navigation limited to the preview's origin): a fresh agent for each
+   user story's scenarios, then one for the success criteria and quickstart sections, all writing
+   into the same `report.json` (the harness keeps only each agent's own entries). Any test data it needs
    it creates first, in a recorded `setup-<n>.webm` that ends by browsing to where the app shows
-   that data. Scenarios that check the same screen in the same data state share one video and
-   trace, with a chapter per scenario id; it highlights each element it checks before
-   screenshotting it. Before each `browser_close` it must save the browser's session back to the
+   that data. Scenarios that check the same screen in the same data state share one video, with a
+   chapter per scenario id; it screenshots each outcome it checks, and writes its verdicts only
+   after stopping the video, so recordings don't sit on a still page while it writes. A
+   success criterion or quickstart section that acceptance scenarios already passed can cite them
+   (`covered_by`) instead of being run again. Before each `browser_close` it must save the browser's session back to the
    file every launch starts from (a hook refuses the close until it has), so an app that renews
    or rotates its session cookie or refresh token keeps a working session across launches. It
    writes one verdict per scenario: `PASS`, `FAIL`, `BLOCKED` (with a
@@ -702,15 +706,19 @@ For the commit at HEAD, `ch_6_validate_auto.py`:
    description for every setup step. An incomplete report gets one retry; still incomplete escalates.
 7. If the project sets `probe_commands` and scenarios are BLOCKED, runs the operator phase (see
    § Probe commands) to settle the ones a browser can't see.
-8. Posts the report as a PR comment (once per commit). Any FAIL/BLOCKED writes
+8. Posts the report as a PR comment (once per commit). With `fix_rounds` set, FAIL verdicts first
+   go to the fix loop (see § Fix loop). Any FAIL/BLOCKED left writes
    `specs/NNN-feature/ch-6-validate-escalation.md` and exits non-zero.
 
-The stage is **report-only**: it never fixes code and never merges. It commits nothing after
-choosing the commit to validate (see § Fixtures for the one commit it makes before). Everything it
-writes is gitignored and local to the machine that ran it — recordings, traces, the session file
-and the report live in `specs/NNN-feature/validation/<sha12>/`. Each commit is validated once:
-re-running on an already-passed commit is a no-op, and a new commit starts fresh. To re-validate
-the same commit, delete its `validation/<sha12>/` directory. A resumed run reuses a finished
+The stage never merges and never marks the PR ready for review. It commits nothing after
+choosing the commit to validate (see § Fixtures for the one commit it makes before, and § Fix
+loop for commits that start a new validation). Everything it writes is gitignored and local to
+the machine that ran it — recordings, the session files and the report live in
+`specs/NNN-feature/validation/<sha12>/`. Each commit is validated once: re-running on an
+already-passed commit is a no-op. A new commit carries forward the `PASS` and `NOT_APPLICABLE`
+verdicts of the branch's last validated commit, marked with the commit they were seen on, and
+validates only the rest; if `spec.md` or `quickstart.md` changed in between, or with `--full`, it
+validates everything. To re-validate the same commit, delete its `validation/<sha12>/` directory. A resumed run reuses a finished
 report and, unless a `lock_command` is set, the cached deploy URL; `auth_command` and
 `seed_command` may run again, so they should reuse what they recorded in `$VALIDATION_RUN_DIR`.
 
@@ -735,8 +743,8 @@ report and, unless a `lock_command` is set, the cached deploy URL; `auth_command
 |---|---|---|
 | `deploy_command` | yes | Shell command. Exit 0 and print the deployment's base URL as the last stdout line; exit 3 if the deploy was superseded by a newer commit; any other non-zero exit is a deploy failure. |
 | `timeout_minutes` | no (20) | Limit on `deploy_command`. |
-| `auth_command` | yes | Shell command, also given `VALIDATION_BASE_URL` and `VALIDATION_STORAGE_STATE`; must write a Playwright storage-state JSON file to `$VALIDATION_STORAGE_STATE`. Typically logs a dedicated test account in. |
-| `seed_command` | no | Shell command run after `auth_command`, also given `VALIDATION_BASE_URL`; creates data for the logged-in account that a browser can't (an inbound email, a webhook, a queue message) and prints what it created, which the agent is given. Limit 15 minutes. |
+| `auth_command` | yes | Shell command, also given `VALIDATION_BASE_URL` and `VALIDATION_STORAGE_STATE`; must write a Playwright storage-state JSON file to `$VALIDATION_STORAGE_STATE`. Typically logs a dedicated test account in. Have it check the saved session is live (e.g. one authenticated request with it) and exit non-zero if not: that fails the stage before any agent starts, instead of the browser agent finding an ended session. |
+| `seed_command` | no | Shell command run after `auth_command`, also given `VALIDATION_BASE_URL`; creates data for the logged-in account that a browser can't (an inbound email, a webhook, a queue message) and prints what it created, which the agent is given. To sign in other members, it writes each one's storage state to `$VALIDATION_RUN_DIR/members/<name>.storage-state.json` (see § Members). Limit 15 minutes. |
 | `lock_command` / `unlock_command` | no (set both or neither) | For a shared environment: `lock_command` must block until the environment is held for this run (non-zero exit fails the stage); `unlock_command` releases it, and runs however the run ends. See § Shared environments. |
 | `lock_timeout_minutes` | no (120) | Limit on `lock_command`, including time spent waiting for another run. |
 | `allowed_origins` | no | Extra origins the browser may load besides the preview's own (e.g. an auth provider). |
@@ -753,6 +761,8 @@ report and, unless a `lock_command` is set, the cached deploy URL; `auth_command
 | `ignore_untracked` | no | Globs (`*` crosses `/`) for untracked files that don't stop the stage, e.g. `["*.md"]` for notes in the checkout. Changes to tracked files always stop it. |
 | `probe_commands` | no | Named commands the operator agent may run, as `{"<name>": {"command": "...", "description": "..."}}`. See § Probe commands. |
 | `probe_max_turns` | no (150) | Turn budget for the operator agent. |
+| `action_commands` | no | Named commands the browser agent may run mid-scenario, same shape as `probe_commands`. See § Action commands. |
+| `fix_rounds` | no (0) | How many times FAIL verdicts go to the fix agent before escalating. See § Fix loop. |
 
 Every command runs from the project root with `VALIDATION_FEATURE`, `VALIDATION_SHA`,
 `VALIDATION_BRANCH`, `VALIDATION_PR_NUMBER`, `VALIDATION_SPEC_DIR` and `VALIDATION_RUN_DIR`
@@ -861,6 +871,36 @@ The commands are the safety boundary, so write them for it:
 
 A project whose governance says the validation agent "only drives a browser" needs to amend that
 before configuring probes.
+
+### Members
+
+A scenario about several members (an invite, a second household, a permission) needs the browser
+signed in as each of them in turn. `seed_command` signs the extra members in and writes each one's
+Playwright storage state to `$VALIDATION_RUN_DIR/members/<name>.storage-state.json`. The agent then
+gets a `switch_member(name)` tool: it saves the current session, calls it, and closes the browser,
+and the next launch is that member. `primary` is the `auth_command` account. The harness swaps the
+files and keeps each member's renewed session for switching back, so no token passes through the
+agent, which can't read `members/`. Tell the agent which member is which in `seed_command`'s output.
+
+### Action commands
+
+Some scenarios need something a browser can't do part-way through: an email arriving after the
+user acted on an earlier one, say. `action_commands` gives the browser agent a `run_action(name,
+args)` tool for those, with the same shape, quoting, environment and limits as `probe_commands`.
+Each run's transcript is saved as `action-<n>.txt` for the agent to cite. Write them with the same
+care as probes: scoped to the test account, saying in their description what they change.
+
+### Fix loop
+
+With `fix_rounds` set to N, a FAIL verdict doesn't go straight to a human. While the PR is still
+ch-6's draft, a fix agent gets the FAIL entries, their evidence, the spec and the plan, and works in
+a fixed order: it writes its diagnosis of each FAIL to `validation/<sha12>/fix-diagnosis.md` before
+changing code, then a test that reproduces the bug and fails (saved as
+`test-results/<id>-validation-red.txt`), then the fix, committing each step. The diagnosis is
+posted on the PR, and the stage validates the new commit, re-running only what didn't pass. It
+escalates as usual when the agent commits nothing (a FAIL that isn't a code bug, such as a spec
+in question, is left for a human), after N rounds, or once the PR is marked ready for review. It
+never pushes from the agent and never merges.
 
 ### Project prerequisites
 
