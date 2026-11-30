@@ -692,6 +692,7 @@ async def run(feature: str):
     base = stage_start_commit(spec_dir, "ch-4-implement", git.head_commit)
 
     constitution = read_file(CONSTITUTION_PATH)
+    agents_constitution = ollama.agent_constitution("implement")
     spec = read_file(spec_dir / "spec.md")
     plan = read_file(spec_dir / "plan.md")
     tasks = read_file(spec_dir / "tasks.md")
@@ -705,7 +706,7 @@ async def run(feature: str):
     tasks = await _run_implementation_agent(
         feature,
         spec_dir,
-        constitution,
+        agents_constitution,
         spec,
         plan,
         tasks,
@@ -718,7 +719,7 @@ async def run(feature: str):
     # Skipped once a critic iteration has passed: e2e is deferred until both
     # review gates pass, to avoid its ~3 min cost on every iteration.
     if not find_passing_iteration(spec_dir, CRITIC_RESULT_PREFIX):
-        await _ci_gate(feature, spec_dir, constitution, spec, plan, include_slow=False)
+        await _ci_gate(feature, spec_dir, agents_constitution, spec, plan, include_slow=False)
         _stop_on_test_updates(spec_dir, base)
 
     passing_quality = find_passing_iteration(spec_dir, QUALITY_RESULT_PREFIX)
@@ -727,7 +728,7 @@ async def run(feature: str):
         await _finish_with_full_ci(
             feature,
             spec_dir,
-            constitution,
+            agents_constitution,
             spec,
             plan,
             read_result(spec_dir, QUALITY_RESULT_PREFIX, passing_quality),
@@ -808,12 +809,14 @@ async def run(feature: str):
             ],
         ),
         resume_state=resume_state,
-        run_revision=functools.partial(_run_revision, feature, spec_dir, constitution, spec, plan),
+        run_revision=functools.partial(
+            _run_revision, feature, spec_dir, agents_constitution, spec, plan
+        ),
         on_both_pass=functools.partial(
             _on_both_pass,
             feature,
             spec_dir,
-            constitution,
+            agents_constitution,
             spec,
             plan,
             baseline_dirty=baseline_dirty,

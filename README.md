@@ -354,6 +354,29 @@ If both are set, `num_ctx` wins. If a prompt genuinely needs more context than
 failing — watch for that warning, since it means results may be degraded
 (truncated) rather than wrong outright.
 
+### Constitution sections per stage
+
+Every authoring agent (generation, revision, fix) gets the constitution in its prompt,
+and a large one is re-read on every turn. A top-level `constitution_sections` object
+narrows it per stage to the `##` sections whose heading contains one of the listed
+strings, matched case-insensitively by text, not number:
+
+```json
+{
+  "constitution_sections": {
+    "implement": ["Stack Constraints", "API Contract", "Test-Driven Development",
+                  "CI Requirements", "Agent Role Boundaries"],
+    "test": ["Stack Constraints", "Test-Driven Development", "CI Requirements"]
+  }
+}
+```
+
+The preamble before the first `##` heading is always kept, and the prompt names the
+sections left out so the agent can read one when its work touches it. A stage without
+an entry gets the whole constitution. Critics always get the whole document, since they
+judge compliance with all of it. The keys are `plan`, `tasks`, `test`, `implement` and
+`docs`.
+
 ### Multiple critics per phase (multi-LLM review)
 
 Any `critics[phase]` entry can be a **list** of critic configs instead of a

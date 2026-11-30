@@ -373,6 +373,7 @@ async def run(feature: str):
     preflight(spec_dir, feature)
 
     constitution = read_file(CONSTITUTION_PATH)
+    agents_constitution = ollama.agent_constitution("test")
     spec = read_file(spec_dir / "spec.md")
     plan = read_file(spec_dir / "plan.md")
     tasks = read_file(spec_dir / "tasks.md")
@@ -384,10 +385,12 @@ async def run(feature: str):
     )
 
     tasks = await _run_test_agent_if_needed(
-        feature, spec_dir, tasks, constitution, spec, plan, test_principles
+        feature, spec_dir, tasks, agents_constitution, spec, plan, test_principles
     )
 
-    await _run_red_state_gate(feature, spec_dir, constitution, spec, plan, tasks, test_principles)
+    await _run_red_state_gate(
+        feature, spec_dir, agents_constitution, spec, plan, tasks, test_principles
+    )
 
     if finish_if_already_passing(
         log,
@@ -421,7 +424,7 @@ async def run(feature: str):
             "test",
             "test-fix-agent",
             lambda model: test_fix_agent_definition(
-                constitution,
+                agents_constitution,
                 spec,
                 plan,
                 tasks_content,

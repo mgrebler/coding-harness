@@ -182,6 +182,7 @@ async def run(feature: str):
     baseline_dirty = [p for p in git.dirty_files() if not _is_own_output(p, spec_dir)]
 
     constitution = read_file(CONSTITUTION_PATH)
+    agents_constitution = ollama.agent_constitution("docs")
     documentation_principles = read_file(MEMORY_DIR / "documentation-principles.md")
     spec = read_file(spec_dir / "spec.md")
     plan = read_file(spec_dir / "plan.md")
@@ -202,7 +203,7 @@ async def run(feature: str):
             "docs",
             "docs-agent",
             lambda model: docs_agent_definition(
-                constitution, documentation_principles, spec, plan, tasks, model=model
+                agents_constitution, documentation_principles, spec, plan, tasks, model=model
             ),
             user_prompt,
         )
@@ -241,7 +242,7 @@ async def run(feature: str):
             "docs",
             "docs-agent",
             lambda model: docs_agent_definition(
-                constitution, documentation_principles, spec, plan, tasks, model=model
+                agents_constitution, documentation_principles, spec, plan, tasks, model=model
             ),
             user_prompt,
         )
