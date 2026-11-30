@@ -63,9 +63,15 @@ class TestRunTestAgentIfNeeded(unittest.IsolatedAsyncioTestCase):
     async def test_completes_on_first_attempt(self):
         with tempfile.TemporaryDirectory() as d:
             spec_dir = Path(d)
-            _write_tasks(spec_dir, "- [x] T001 [TEST] done\n")
+            _write_tasks(spec_dir, "- [ ] T001 [TEST] todo\n")
+
+            async def fake_run_generation(*_args, **_kwargs):
+                _write_tasks(spec_dir, "- [x] T001 [TEST] done\n")
+
             with patch.object(
-                test_auto.local_agent_loop, "run_generation", new=AsyncMock()
+                test_auto.local_agent_loop,
+                "run_generation",
+                new=AsyncMock(side_effect=fake_run_generation),
             ) as mock_run:
                 result = await test_auto._run_test_agent_if_needed(
                     "some-feature",

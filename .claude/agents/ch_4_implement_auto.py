@@ -44,7 +44,7 @@ from ch_4_implement_critic import build_implement_critic_prompt
 from ch_4_implement_quality_critic import build_quality_review_prompt
 from claude_agent_sdk import AgentDefinition
 
-from agent_common import git, local_agent_loop, ollama, pipeline_status
+from agent_common import git, local_agent_loop, ollama, pipeline_status, task_groups
 from agent_common.console import HUMAN_ACTION_EXIT_CODE, make_logger, setup_log_file
 from agent_common.critic_loop import (
     claude_gate,
@@ -153,13 +153,13 @@ def impl_agent_definition(
         else "The test stage is disabled for this project — there are no pre-written failing tests."
     )
     return AgentDefinition(
-        description="Implements all unchecked [IMPL] tasks in tasks.md.",
+        description="Implements the unchecked tasks of tasks.md it is given.",
         model=model,
         prompt=f"""You are the Implementation Agent for a spec-kit project.
 
 {tests_intro}
-Your sole function is to implement all unchecked [IMPL] tasks (marked - [ ] and containing [IMPL]) in tasks.md, in order.
-Also process any unchecked tasks with no [TEST]/[IMPL] label (infrastructure/setup tasks).
+Your sole function is to implement the unchecked tasks your instructions name, in order: [IMPL]
+tasks, and infrastructure/setup tasks with no [TEST]/[IMPL] label.
 
 DO NOT write new test files. DO NOT modify existing test files.{test_updates_rule}
 
@@ -187,7 +187,7 @@ section number referenced below may not match — locate the section by heading 
 {quality_principles}
 
 Key rules:
-- Read the full tasks.md to understand all tasks and their dependencies before starting
+- Use the full tasks.md above for dependencies; tasks before yours are done and committed
 - Respect task order; honour [P] markers (parallel tasks may be done in any order relative to each other)
 - Use only the approved stack and respect the layer-separation boundaries defined in the CONSTITUTION above — do not introduce a dependency, framework, or architectural pattern it doesn't cover
 - No new dependencies beyond what the constitution's approved stack allows
@@ -198,7 +198,7 @@ Key rules:
   failure of the primary operation it accompanied.
 - After each task, run this project's typecheck command as declared in constitution §12 (CI Requirements)
 - The code will be evaluated by a Code Quality Review agent using the principles above — implement accordingly
-- Do not stop until all - [ ] tasks are marked - [x] in tasks.md
+- Do not stop until every task your instructions name is marked - [x] in tasks.md
 {HUMAN_REVIEW_ATTESTATION_GUARDRAIL}
 """,
         tools=["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
@@ -476,9 +476,10 @@ async def _run_implementation_agent(
     quality_principles: str,
     test_stage_enabled: bool = True,
 ) -> str:
-    """Run the implementation agent if unchecked tasks remain, retrying once more if
-    tasks are still unchecked afterward. Returns the latest tasks.md content. Exits
-    the process if tasks remain unchecked after both attempts, rather than proceeding
+    """Run the implementation agent over the unchecked tasks a group at a time
+    (task_groups), each group with a second attempt if it makes no progress.
+    Returns the latest tasks.md content. Exits the process if tasks remain
+    unchecked after that, rather than proceeding
     into a CI run that's guaranteed to fail on missing work. Tasks tagged
     `[MANUAL]` are excluded from this check — their task text itself states
     an agent cannot perform them (out-of-repo, human-only actions), so
@@ -488,26 +489,18 @@ async def _run_implementation_agent(
         log("All agent-executable tasks already checked off — skipping implementation agent.")
         return tasks
 
-    max_attempts = 2
-    for attempt in range(1, max_attempts + 1):
-        log(f"Running implementation agent (attempt {attempt}/{max_attempts})...")
-        pipeline_status.step("implementing", attempt, max_attempts)
-        tdd_instruction = (
-            "Follow TDD order: write failing tests first, commit, then implement, commit."
-            if test_stage_enabled
-            else "The test stage is disabled for this project — implement directly per spec.md/plan.md."
-        )
-        user_prompt = (
-            f"Implement all unchecked tasks in specs/{feature}/tasks.md, EXCEPT any task tagged "
-            f"[MANUAL] (those require out-of-repo human action and must stay unchecked). "
-            f"{tdd_instruction} "
-            f"Mark each non-[MANUAL] task - [x] in tasks.md after completing it."
-        )
+    tdd_instruction = (
+        "Follow TDD order: the failing tests are already committed; implement, then commit."
+        if test_stage_enabled
+        else "The test stage is disabled for this project — implement directly per spec.md/plan.md."
+    )
+
+    async def run_group(tasks: str, brief: str) -> None:
         await local_agent_loop.run_agent(
             log,
             "implement",
             "impl-agent",
-            lambda model, tasks=tasks: impl_agent_definition(
+            lambda model: impl_agent_definition(
                 constitution,
                 spec,
                 plan,
@@ -516,20 +509,25 @@ async def _run_implementation_agent(
                 model=model,
                 test_stage_enabled=test_stage_enabled,
             ),
-            user_prompt,
+            f"Implement tasks from specs/{feature}/tasks.md. {tdd_instruction} Mark each task "
+            f"- [x] in tasks.md after completing it.\n\n{brief}",
         )
 
-        tasks = read_file(spec_dir / "tasks.md")
-        if not unchecked_task_lines(tasks, exclude_tag="[MANUAL]"):
-            return tasks
-        log(
-            f"WARNING: implementation agent left unchecked tasks after attempt {attempt}/{max_attempts}."
-        )
+    tasks = await task_groups.run_in_groups(
+        log,
+        feature,
+        spec_dir,
+        "implementing",
+        lambda tasks: unchecked_task_lines(tasks, exclude_tag="[MANUAL]"),
+        run_group,
+    )
+    if not unchecked_task_lines(tasks, exclude_tag="[MANUAL]"):
+        return tasks
 
     # 051, 062 and 076 each stopped here on a task only a human could settle.
     _wait_for_human(
-        f"WAITING: the implementation agent left these tasks unchecked after {max_attempts} "
-        "attempts:",
+        f"WAITING: the implementation agent left these tasks unchecked after "
+        f"{task_groups.MAX_ATTEMPTS} attempts:",
         *(
             f"  {line.strip()[:160]}"
             for line in unchecked_task_lines(tasks, exclude_tag="[MANUAL]")
