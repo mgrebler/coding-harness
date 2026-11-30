@@ -203,6 +203,26 @@ class TestTimeline(_Case):
         self.assertEqual(at("2026-11-20T11:30:00.250Z"), ("plan", "plan critic"))
         self.assertEqual(at("2026-11-21T08:00:00Z"), ("tasks", "starting"))
 
+    def test_steps_logged_in_the_same_second_keep_their_log_order(self):
+        # The log has whole-second timestamps, so a stage handover and bind()'s
+        # "starting" often share a second with the step that follows them.
+        self.write_steps(
+            ("2026-11-20T10:00:00Z", "test", "test critic"),
+            ("2026-11-20T10:00:05Z", "implement", "starting"),
+            ("2026-11-20T10:00:05Z", "implement", "implementing"),
+            ("2026-11-20T11:00:00Z", "implement", "implement critic"),
+            ("2026-11-20T11:00:00Z", "docs", "starting"),
+        )
+        timeline = usage.Timeline(self.spec_dir)
+
+        self.assertEqual(
+            timeline.at(datetime.fromisoformat("2026-11-20T10:30:00Z")),
+            ("implement", "implementing"),
+        )
+        self.assertEqual(
+            timeline.at(datetime.fromisoformat("2026-11-20T11:30:00Z")), ("docs", "starting")
+        )
+
 
 class TestCollect(_Case):
     def collect(self):
