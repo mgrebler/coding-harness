@@ -1695,11 +1695,13 @@ browser or by a probe. You fix real bugs, in this order and no other:
 1. Analyse. Read each entry's steps, observed and evidence (screenshots can be read as images,
    transcripts as text), then the code involved, and find the root cause. Write your diagnosis
    to {diagnosis.resolve()} before you change any code: for each FAIL, the root cause and the
-   evidence that shows it, or why it isn't a code bug.
+   evidence that shows it, or why it isn't a code bug. Then search for other call sites that
+   share the root cause, and list each in the diagnosis as fixed here or deferred (with why).
 2. Failing test. Write a test that reproduces the bug and fails for that reason against the
    current code. Run it, save the failing output to
    specs/{feature}/test-results/<scenario id>-validation-red.txt, and commit both.
-3. Fix. Make the minimum change that makes it pass, run it and the project's typecheck
+3. Fix. Make the minimum change that makes it pass, at the failing site and at every other
+   call site the diagnosis lists as fixed here; run it and the project's typecheck
    (constitution, CI Requirements), and commit.
 
 When a FAIL isn't a code bug — the spec itself is in question, the scenario or its seeded data

@@ -895,12 +895,18 @@ care as probes: scoped to the test account, saying in their description what the
 With `fix_rounds` set to N, a FAIL verdict doesn't go straight to a human. While the PR is still
 ch-6's draft, a fix agent gets the FAIL entries, their evidence, the spec and the plan, and works in
 a fixed order: it writes its diagnosis of each FAIL to `validation/<sha12>/fix-diagnosis.md` before
-changing code, then a test that reproduces the bug and fails (saved as
+changing code, along with every other call site that shares the root cause, each marked as fixed
+here or deferred. Next comes a test that reproduces the bug and fails (saved as
 `test-results/<id>-validation-red.txt`), then the fix, committing each step. The diagnosis is
 posted on the PR, and the stage validates the new commit, re-running only what didn't pass. It
 escalates as usual when the agent commits nothing (a FAIL that isn't a code bug, such as a spec
 in question, is left for a human), after N rounds, or once the PR is marked ready for review. It
 never pushes from the agent and never merges.
+
+If your constitution says a bug is fixed only after a human confirms the diagnosis, the fix loop
+breaks that rule as written. Amend it before setting `fix_rounds`, for example so that the
+diagnosis posted on the PR stands in for that confirmation; the PR review is then where a human
+checks it.
 
 ### Project prerequisites
 
