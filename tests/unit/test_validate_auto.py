@@ -275,6 +275,80 @@ class TestMcpServer(unittest.TestCase):
         self.assertIn("--ignore-roots", args)
 
 
+class TestDeployOrigins(unittest.TestCase):
+    """Per-branch deploys (sprognoggin b086) upload to a bucket whose origin varies
+    by deploy, so it can't sit in the static allowed_origins list."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.run_dir = Path(self.tmp.name)
+
+    def _origins(self, config=None):
+        with patch.object(va, "log"):
+            server = va.mcp_server(
+                config or {"allowed_origins": ["https://auth.example"]},
+                "https://p.example/app",
+                Path("/s.json"),
+                self.run_dir,
+            )
+        [flag] = [a for a in server["args"] if a.startswith("--allowed-origins=")]
+        return flag.removeprefix("--allowed-origins=").split(";")
+
+    def test_no_file_keeps_the_configured_origins(self):
+        self.assertEqual(self._origins(), ["https://p.example", "https://auth.example"])
+
+    def test_file_origins_are_appended_in_order_without_duplicates(self):
+        (self.run_dir / "allowed-origins").write_text(
+            "# this branch's buckets\n"
+            "https://b086-bucket.s3.example\n"
+            "\n"
+            "https://auth.example\n"
+            "http://localhost:9000\n"
+            "https://b086-bucket.s3.example\n"
+        )
+        self.assertEqual(
+            self._origins(),
+            [
+                "https://p.example",
+                "https://auth.example",
+                "https://b086-bucket.s3.example",
+                "http://localhost:9000",
+            ],
+        )
+
+    def test_a_line_that_is_not_a_bare_origin_fails_the_run_naming_it(self):
+        for bad in (
+            "https://x.example.com/path",
+            "https://x.example.com/",
+            "*.example.com",
+            "https://*.example.com",
+            "ftp://x",
+            "http://example.com",
+            "https://user@x.example.com",
+        ):
+            with self.subTest(bad=bad):
+                (self.run_dir / "allowed-origins").write_text(f"https://ok.example\n{bad}\n")
+                with patch.object(va, "log") as log, self.assertRaises(SystemExit):
+                    va.mcp_server({}, "https://p.example", Path("/s.json"), self.run_dir)
+                message = log.call_args[0][0]
+                self.assertIn(str(self.run_dir / "allowed-origins"), message)
+                self.assertIn("line 2", message)
+                self.assertIn(repr(bad), message)
+
+    def test_resumed_run_with_cached_base_url_still_applies_the_file(self):
+        (self.run_dir / "base-url").write_text("https://p.example\n")
+        (self.run_dir / "allowed-origins").write_text("https://b086-bucket.s3.example\n")
+        with patch.object(va, "run_hook") as hook:
+            base_url = va.deploy({}, {}, self.run_dir)
+        hook.assert_not_called()
+        with patch.object(va, "log"):
+            server = va.mcp_server({}, base_url, Path("/s.json"), self.run_dir)
+        self.assertIn(
+            "--allowed-origins=https://p.example;https://b086-bucket.s3.example", server["args"]
+        )
+
+
 class TestEnsureBrowser(_ProjectCase):
     def _ensure(self, install_rc=0, ldd_out=""):
         shell = (

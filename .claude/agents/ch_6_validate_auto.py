@@ -19,6 +19,9 @@ What this stage does, for the commit at HEAD:
      removing its marker.
   2. Runs the project's validation.deploy_command, which makes sure this
      commit is deployed to a non-production environment and prints its URL.
+     It may also write $VALIDATION_RUN_DIR/allowed-origins, one origin per
+     line, for other origins this deploy's browser needs (e.g. its own upload
+     bucket).
      A project with one shared environment also sets lock_command and
      unlock_command, which hold the environment from the deploy until the
      agent finishes; unlock_command runs however that ends.
@@ -142,6 +145,7 @@ COMMAND_KINDS = {
 }
 PROBE_TOOL = "mcp__probes__run_probe"
 DESCRIPTION_MAX_TURNS = 10
+ALLOWED_ORIGINS_FILENAME = "allowed-origins"
 FIX_DIAGNOSIS_FILENAME = "fix-diagnosis.md"
 DOCS_DIFF_LIMIT = 60_000
 FOLLOWUP_LIMIT = 20_000
@@ -767,13 +771,58 @@ def _mcp_env() -> list[str]:
     ]
 
 
+def deploy_origins(run_dir: Path) -> list[str]:
+    """Origins deploy_command wrote for this deploy alone (e.g. a per-branch upload
+    bucket). Read on every call rather than when deploy_command runs, so a resumed
+    run reusing the cached base-url still gets them. Each must be a bare origin, so
+    a slip in a deploy script can't open the browser to everything."""
+    path = run_dir / ALLOWED_ORIGINS_FILENAME
+    if not path.exists():
+        return []
+    origins = []
+    for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if not _is_bare_origin(line):
+            _fail(
+                f"{path} line {number} is not a bare origin (https://host[:port], or "
+                f"http:// for localhost only): {line!r}"
+            )
+        origins.append(line)
+    return origins
+
+
+def _is_bare_origin(text: str) -> bool:
+    parsed = urlparse(text)
+    try:
+        _ = parsed.port
+    except ValueError:
+        return False
+    host = parsed.hostname or ""
+    return (
+        (parsed.scheme == "https" or (parsed.scheme == "http" and host == "localhost"))
+        and bool(host)
+        and "*" not in text
+        and "@" not in parsed.netloc
+        and text == f"{parsed.scheme}://{parsed.netloc}"
+    )
+
+
 def mcp_server(config: dict, base_url: str, storage_state: Path, run_dir: Path) -> dict:
     """The browser server starts in the run dir with --ignore-roots, which confines
     its file tools (e.g. browser_file_upload) to that dir instead of the checkout,
     and with only the environment npx and Chromium need, not the harness's AWS,
     GitHub or database credentials."""
     parsed = urlparse(base_url)
-    origins = [f"{parsed.scheme}://{parsed.netloc}", *config.get("allowed_origins", [])]
+    extra = deploy_origins(run_dir)
+    if extra:
+        log(f"Allowing this deploy's origins from {ALLOWED_ORIGINS_FILENAME}: {', '.join(extra)}")
+    origins = list(
+        dict.fromkeys(
+            [f"{parsed.scheme}://{parsed.netloc}", *config.get("allowed_origins", []), *extra]
+        )
+    )
     return {
         "type": "stdio",
         "command": "env",
