@@ -37,7 +37,7 @@ from ch_1_plan_architecture_critic import build_architecture_review_prompt
 from ch_1_plan_critic import build_plan_critic_prompt
 from claude_agent_sdk import AgentDefinition
 
-from agent_common import local_agent_loop, pipeline_status
+from agent_common import local_agent_loop, ollama, pipeline_status
 from agent_common.console import make_logger, setup_log_file
 from agent_common.critic_loop import (
     claude_gate,
@@ -137,6 +137,7 @@ async def run(feature: str):
     force_regen = preflight(spec_dir, feature)
 
     constitution = read_file(CONSTITUTION_PATH)
+    agents_constitution = ollama.agent_constitution("plan")
     spec = read_file(spec_dir / "spec.md")
 
     architecture = read_memory("architecture")
@@ -159,7 +160,9 @@ async def run(feature: str):
             log,
             "plan",
             "plan-agent",
-            lambda model: plan_agent_definition(constitution, spec, arch_principles, model=model),
+            lambda model: plan_agent_definition(
+                agents_constitution, spec, arch_principles, model=model
+            ),
             user_prompt,
         )
 
@@ -199,7 +202,9 @@ async def run(feature: str):
             log,
             "plan",
             "plan-agent",
-            lambda model: plan_agent_definition(constitution, spec, arch_principles, model=model),
+            lambda model: plan_agent_definition(
+                agents_constitution, spec, arch_principles, model=model
+            ),
             user_prompt,
         )
 

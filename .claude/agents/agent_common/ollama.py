@@ -302,6 +302,19 @@ def load_validation_config() -> dict | None:
     return validation if isinstance(validation, dict) else None
 
 
+def agent_constitution(stage: str) -> str:
+    """constitution.md as `stage`'s authoring agents (generation, revision,
+    fix) see it: only the sections .specify/pipeline.json's
+    constitution_sections.<stage> names, or all of it. The whole document was
+    about 20k tokens re-read on every turn of every agent. Critics keep the
+    whole document, since they judge compliance with all of it."""
+    sections = _load_raw_config().get("constitution_sections")
+    headings = sections.get(stage) if isinstance(sections, dict) else None
+    if not (isinstance(headings, list) and all(isinstance(h, str) for h in headings)):
+        headings = []
+    return files.constitution_excerpt(files.read_file(files.CONSTITUTION_PATH), headings)
+
+
 def load_allowed_skipped_tests() -> list[str]:
     """Glob patterns, from .specify/pipeline.json's ci.allow_skipped, for test
     files the implement stage's CI may skip entirely on purpose."""

@@ -97,16 +97,16 @@ Check each rule in order. Every rule must appear in the output as either a viola
 ### §12 — CI [WARNING]
 - The plan does not introduce changes that would break any of the CI checks declared in the constitution's CI Requirements section (§12) without a corresponding mitigation noted
 
-### §13 — v1 Scope Boundaries [BLOCKING]
-- If the plan crosses any boundary listed in §13, a constitution amendment is explicitly proposed with exact amendment text
-- The Complexity Tracking section is present and populated if any §13 boundary is crossed
+### Scope Boundaries [BLOCKING]
+- The constitution section that sets what the product must not do (found by heading text, e.g. "Scope Boundaries" or "Safety Boundaries"; skip if there is none): if the plan crosses any boundary it lists, a constitution amendment is explicitly proposed with exact amendment text
+- The Complexity Tracking section is present and populated if any such boundary is crossed
 
-### §14 — Status Pipeline [WARNING]
-- If the feature touches job status or pipeline logic, no new statuses are introduced without a constitution amendment
+### Status Pipeline [WARNING]
+- Only if the constitution has a section defining a status pipeline (by heading text): if the feature touches status or pipeline logic, no new statuses are introduced without a constitution amendment
 
 ### Constitution Check Section [BLOCKING]
 - `plan.md` contains a "Constitution Check" section
-- Every applicable constitution section has an entry (✅ Pass, ⚠️ Amendment required, or N/A with justification)
+- Every `##` section of the project's constitution has a row, under its own number and heading (✅ Pass, ⚠️ Amendment required, or N/A with justification)
 - No section is omitted without N/A justification
 - All ⚠️ items have a corresponding "Required Constitution Amendments" subsection with exact amendment text
 

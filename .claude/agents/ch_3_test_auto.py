@@ -43,7 +43,7 @@ from ch_3_test_critic import build_test_critic_prompt
 from ch_3_test_quality_critic import build_test_quality_review_prompt
 from claude_agent_sdk import AgentDefinition
 
-from agent_common import local_agent_loop, ollama, pipeline_status
+from agent_common import local_agent_loop, ollama, pipeline_status, task_groups
 from agent_common.console import HUMAN_ACTION_EXIT_CODE, make_logger, setup_log_file
 from agent_common.critic_loop import (
     claude_gate,
@@ -101,13 +101,13 @@ def test_agent_definition(
     model: str | None = None,
 ) -> AgentDefinition:
     return AgentDefinition(
-        description="Writes failing tests for all unchecked [TEST] tasks in tasks.md.",
+        description="Writes failing tests for the unchecked [TEST] tasks it is given.",
         model=model,
         prompt=f"""You are the Test Agent for a spec-kit project.
 
-Your sole function is to write failing tests for all unchecked [TEST] tasks in tasks.md.
+Your sole function is to write failing tests for the unchecked [TEST] tasks your instructions name.
 
-For each [TEST] task (lines containing "[TEST]" and marked "- [ ]"):
+For each of those [TEST] tasks:
 1. Read test-principles.md carefully — every test must conform to these principles
 1a. Enumerate every bullet under spec.md's Edge Cases section and every spec.md Acceptance
     Scenario relevant to this task's behaviour. Note in the task's write-up (commit message
@@ -161,7 +161,7 @@ Key rules:
 - No shared mutable state between test cases
 - A [TEST] task that updates an existing test: change only the cases it names so they assert
   the new behaviour, and confirm they now fail against the current code, like any new test
-- Do not stop until all [TEST] tasks are marked [x] in tasks.md
+- Do not stop until every [TEST] task your instructions name is marked [x] in tasks.md
 {HUMAN_REVIEW_ATTESTATION_GUARDRAIL}
 """,
         tools=["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
@@ -285,52 +285,50 @@ async def _run_test_agent_if_needed(
     plan: str,
     test_principles: str,
 ) -> str:
-    """Run the test-writing agent if any [TEST] task is still unchecked, retrying once
-    more if [TEST] tasks are still unchecked afterward. Returns the current tasks.md
-    content (re-read if the agent ran). Exits the process if [TEST] tasks remain
-    unchecked after both attempts, rather than proceeding into a critic loop that's
+    """Run the test-writing agent over the unchecked [TEST] tasks a group at a
+    time (task_groups), each group with a second attempt if it makes no
+    progress; tasks the agent declares undeliverable drop out. Returns the
+    current tasks.md content. Exits the process if [TEST] tasks remain
+    unchecked after that, rather than proceeding into a critic loop that's
     guaranteed to fail on missing work."""
-    has_unchecked_tests = bool(unchecked_task_lines(tasks, tag="[TEST]", exclude_tag="[MANUAL]"))
-    if not has_unchecked_tests:
+    if not unchecked_task_lines(tasks, tag="[TEST]", exclude_tag="[MANUAL]"):
         log("All [TEST] tasks already checked off — skipping test agent.")
         return tasks
+    # A human has acted on any earlier declaration (retagged or reworded the task).
+    (spec_dir / UNDELIVERABLE_FILENAME).unlink(missing_ok=True)
 
-    max_attempts = 2
-    for attempt in range(1, max_attempts + 1):
-        log(f"Running test agent (attempt {attempt}/{max_attempts})...")
-        pipeline_status.step("writing tests", attempt, max_attempts)
-        user_prompt = (
-            f"Write failing tests for all unchecked [TEST] tasks in specs/{feature}/tasks.md. "
-            f"No implementation code. Confirm each test fails for the expected reason. "
-            f"Save failing output to specs/{feature}/test-results/<TASKID>-red.txt. "
-            f"Mark each [TEST] task [x] in tasks.md after completing it."
-        )
+    def pending(tasks: str) -> list[str]:
+        # 072's second attempt re-read the same tasks and declined them again.
+        declared = _declared_undeliverable(spec_dir)
+        return [
+            line
+            for line in unchecked_task_lines(tasks, tag="[TEST]", exclude_tag="[MANUAL]")
+            if _TASK_ID_RE.search(line).group() not in declared
+        ]
+
+    async def run_group(tasks: str, brief: str) -> None:
         await local_agent_loop.run_agent(
             log,
             "test",
             "test-agent",
-            lambda model, tasks=tasks: test_agent_definition(
+            lambda model: test_agent_definition(
                 constitution, spec, plan, tasks, test_principles, feature, model=model
             ),
-            user_prompt,
+            f"Write failing tests for [TEST] tasks in specs/{feature}/tasks.md. No "
+            f"implementation code. Confirm each test fails for the expected reason. Save "
+            f"failing output to specs/{feature}/test-results/<TASKID>-red.txt. Mark each "
+            f"[TEST] task [x] in tasks.md after completing it.\n\n{brief}",
         )
 
-        tasks = read_file(spec_dir / "tasks.md")
-        unchecked = unchecked_task_lines(tasks, tag="[TEST]", exclude_tag="[MANUAL]")
-        if not unchecked:
-            return tasks
-        log(
-            f"WARNING: test agent left {len(unchecked)} unchecked [TEST] task(s) after attempt "
-            f"{attempt}/{max_attempts}."
-        )
-        # 072's second attempt re-read the same tasks and declined them again.
-        if _undeliverable_reasons(spec_dir, unchecked) == len(unchecked):
-            break
-
+    tasks = await task_groups.run_in_groups(
+        log, feature, spec_dir, "writing tests", pending, run_group
+    )
     unchecked = unchecked_task_lines(tasks, tag="[TEST]", exclude_tag="[MANUAL]")
+    if not unchecked:
+        return tasks
     for line in unchecked:
         log(f"  {line.strip()[:120]}")
-    if _undeliverable_reasons(spec_dir, unchecked):
+    if _declared_undeliverable(spec_dir):
         log(
             f"WAITING: the test agent says the task(s) below can't be written as failing tests "
             f"before implementation (specs/{feature}/{UNDELIVERABLE_FILENAME}). Retag each one "
@@ -355,10 +353,9 @@ def _read_undeliverable(spec_dir: Path) -> list[str]:
     return [line.strip() for line in read_file(path).splitlines() if line.strip()]
 
 
-def _undeliverable_reasons(spec_dir: Path, unchecked: list[str]) -> int:
-    """How many of the unchecked task lines the test agent declared undeliverable."""
-    declared = set(_TASK_ID_RE.findall("\n".join(_read_undeliverable(spec_dir))))
-    return sum(1 for line in unchecked if _TASK_ID_RE.search(line).group() in declared)
+def _declared_undeliverable(spec_dir: Path) -> set[str]:
+    """The ids of the tasks the test agent declared undeliverable."""
+    return set(_TASK_ID_RE.findall("\n".join(_read_undeliverable(spec_dir))))
 
 
 async def run(feature: str):
@@ -376,6 +373,7 @@ async def run(feature: str):
     preflight(spec_dir, feature)
 
     constitution = read_file(CONSTITUTION_PATH)
+    agents_constitution = ollama.agent_constitution("test")
     spec = read_file(spec_dir / "spec.md")
     plan = read_file(spec_dir / "plan.md")
     tasks = read_file(spec_dir / "tasks.md")
@@ -387,10 +385,12 @@ async def run(feature: str):
     )
 
     tasks = await _run_test_agent_if_needed(
-        feature, spec_dir, tasks, constitution, spec, plan, test_principles
+        feature, spec_dir, tasks, agents_constitution, spec, plan, test_principles
     )
 
-    await _run_red_state_gate(feature, spec_dir, constitution, spec, plan, tasks, test_principles)
+    await _run_red_state_gate(
+        feature, spec_dir, agents_constitution, spec, plan, tasks, test_principles
+    )
 
     if finish_if_already_passing(
         log,
@@ -424,7 +424,7 @@ async def run(feature: str):
             "test",
             "test-fix-agent",
             lambda model: test_fix_agent_definition(
-                constitution,
+                agents_constitution,
                 spec,
                 plan,
                 tasks_content,

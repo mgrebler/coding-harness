@@ -28,7 +28,11 @@ To target a specific feature, pass `--feature <name>`:
 python .claude/agents/ch_6_validate_auto.py --feature 015-job-description-rich-text
 ```
 
-Wait for the script to complete and relay its output to the user.
+Run it in the background (the Bash tool's `run_in_background`) and wait for its completion
+notification, then relay its output to the user. Don't poll its log or output while it runs: it
+can wait a long time for a deploy or a shared environment's lock, and each check re-reads this
+whole session (one feature's checks cost a quarter of its validate stage). Its current step is in
+the status line.
 
 ---
 
@@ -48,25 +52,28 @@ Wait for the script to complete and relay its output to the user.
 5. Runs the project's `auth_command`, which writes a logged-in Playwright session file, then
    the optional `seed_command`, which creates data a browser can't (e.g. an inbound email)
 6. Has a validation agent drive a recorded browser (Playwright MCP) through every acceptance
-   scenario, success criterion and quickstart section, writing one verdict per scenario. It
-   first checks the preview is fit to validate on; if not, the stage escalates "Validation
-   Environment Not Ready" without attempting any scenario
-7. Checks the report deterministically (every scenario covered, recordings on disk), retrying
-   the agent once if it is incomplete
+   scenario, success criterion and quickstart section, writing one verdict per scenario: a fresh
+   agent per user story, then one for the criteria and quickstart. Each first checks the preview
+   is fit to validate on; if not, the stage escalates "Validation Environment Not Ready"
+7. Checks each group's verdicts deterministically (every scenario covered, recordings on disk),
+   retrying that group's agent once if they are incomplete
 8. When `probe_commands` is set, has an operator agent settle BLOCKED scenarios with those
    commands, keeping only verdicts backed by a probe transcript
 9. Posts the report as a PR comment (once per commit)
-10. All PASS: writes `ch-6-validate-auto-complete` for this commit. Any FAIL/BLOCKED: writes
+10. With `fix_rounds` set and the PR still a draft, has a fix agent diagnose each FAIL, reproduce
+   it in a failing test and fix it, posts the diagnosis, and validates the new commit
+11. All PASS: writes `ch-6-validate-auto-complete` for this commit. Any FAIL/BLOCKED left: writes
    `specs/$FEATURE/ch-6-validate-escalation.md` and exits non-zero
 
-Everything the stage writes is gitignored and local: recordings, traces and the report live in
+Everything the stage writes is gitignored and local: recordings and the report live in
 `specs/$FEATURE/validation/<sha12>/`. Re-running on an already-validated commit is a no-op; a new
-commit is validated from scratch.
+commit carries forward the last validated commit's PASS verdicts and validates the rest, unless
+`spec.md` or `quickstart.md` changed. Pass `--full` to validate every scenario.
 
 ---
 
 ## What this skill does not do
 
-- Does not fix code, commit, or merge — it is report-only
+- Does not merge, and commits only fixtures and, with `fix_rounds` set, fix-loop commits
 - Does not mark the PR ready for review — a human does that after watching the recordings
 - Does not upload recordings anywhere — the PR comment lists their local paths

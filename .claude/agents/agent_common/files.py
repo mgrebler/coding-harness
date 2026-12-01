@@ -23,6 +23,31 @@ def read_optional(path: Path, fallback: str) -> str:
 
 MEMORY_DIR = Path(".specify/memory")
 CONSTITUTION_PATH = MEMORY_DIR / "constitution.md"
+_SECTION_HEADING_RE = re.compile(r"(?m)^## +(.+?) *$")
+
+
+def constitution_excerpt(constitution: str, headings: list[str]) -> str:
+    """The preamble and the `##` sections whose heading contains one of
+    headings (case-insensitive), with a note naming the sections left out.
+    Headings are matched by text because numbering is project-specific. Empty
+    headings means the whole constitution."""
+    sections = list(_SECTION_HEADING_RE.finditer(constitution))
+    if not headings or not sections:
+        return constitution
+    wanted = [h.lower() for h in headings]
+    kept, left_out = [constitution[: sections[0].start()]], []
+    for i, section in enumerate(sections):
+        end = sections[i + 1].start() if i + 1 < len(sections) else len(constitution)
+        if any(w in section[1].lower() for w in wanted):
+            kept.append(constitution[section.start() : end])
+        else:
+            left_out.append(section[1])
+    if left_out:
+        kept.append(
+            f"\n(Sections left out of this prompt: {'; '.join(left_out)}. Read them in "
+            f"{CONSTITUTION_PATH} if your work touches one.)\n"
+        )
+    return "".join(kept)
 
 
 def read_memory(name: str) -> str:

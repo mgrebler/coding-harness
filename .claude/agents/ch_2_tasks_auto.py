@@ -228,6 +228,7 @@ async def run(feature: str):
     force_regen = preflight(spec_dir, feature)
 
     constitution = read_file(CONSTITUTION_PATH)
+    agents_constitution = ollama.agent_constitution("tasks")
     spec = read_file(spec_dir / "spec.md")
     plan = read_file(spec_dir / "plan.md")
 
@@ -251,7 +252,7 @@ async def run(feature: str):
             "tasks",
             "tasks-agent",
             lambda model: tasks_agent_definition(
-                constitution,
+                agents_constitution,
                 spec,
                 plan,
                 data_model,
@@ -266,7 +267,7 @@ async def run(feature: str):
             sys.exit(1)
 
     await _run_format_gate(
-        feature, spec_dir, constitution, spec, plan, data_model, test_stage_enabled
+        feature, spec_dir, agents_constitution, spec, plan, data_model, test_stage_enabled
     )
 
     if finish_if_already_passing(
@@ -308,7 +309,7 @@ async def run(feature: str):
             "tasks",
             "tasks-agent",
             lambda model: tasks_agent_definition(
-                constitution,
+                agents_constitution,
                 spec,
                 plan,
                 data_model,
@@ -318,7 +319,7 @@ async def run(feature: str):
             user_prompt,
         )
         await _run_format_gate(
-            feature, spec_dir, constitution, spec, plan, data_model, test_stage_enabled
+            feature, spec_dir, agents_constitution, spec, plan, data_model, test_stage_enabled
         )
 
     async def on_pass(result: dict) -> None:

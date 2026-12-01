@@ -32,34 +32,16 @@
 *GATE: Must pass before Phase 0 research. Re-check after Phase 1 design.*
 
 <!--
-  ACTION REQUIRED: Every constitution section below MUST get an explicit
-  ✅ / ⚠️ / N/A verdict plus a one-line justification. A section may never be
-  silently omitted — "not applicable" is a valid verdict, but it must be
-  stated, not implied by absence. Add a row for any section not listed here
-  if the constitution has been amended since this template was last synced.
+  ACTION REQUIRED: One row per `##` section of .specify/memory/constitution.md,
+  in its order, with the number and heading text it has there. Every row MUST
+  get an explicit ✅ / ⚠️ / N/A verdict plus a one-line justification. A section
+  may never be silently omitted — "not applicable" is a valid verdict, but it
+  must be stated, not implied by absence.
 -->
 
-| §   | Section                                   | Verdict (✅/⚠️/N/A) | Justification |
-| --- | ------------------------------------------ | ------------------- | -------------- |
-| 1   | Project Identity                            |                      |                |
-| 2   | Stack Constraints                           |                      |                |
-| 3   | Data Model Authority                        |                      |                |
-| 4   | API Contract Rules                          |                      |                |
-| 5   | Test-Driven Development                     |                      |                |
-| 6   | Task Atomicity                              |                      |                |
-| 7   | Spec Gate                                   |                      |                |
-| 8   | Refactor Cadence                            |                      |                |
-| 9   | Architecture Document                       |                      |                |
-| 10  | Feedback Intake                             |                      |                |
-| 11  | Git Branching Model                         |                      |                |
-| 12  | CI Requirements                             |                      |                |
-| 13  | v1 Scope Boundaries                         |                      |                |
-| 14  | Status Pipeline                             |                      |                |
-| 15  | Architecture Must Not Foreclose Future Caps |                      |                |
-| 16  | Agent Role Boundaries                       |                      |                |
-| 17  | Decision Records                            |                      |                |
-| 18  | Bug Resolution Protocol                     |                      |                |
-| 19  | Test Gate                                   |                      |                |
+| §   | Section (constitution heading) | Verdict (✅/⚠️/N/A) | Justification |
+| --- | ------------------------------ | ------------------- | ------------- |
+|     |                                |                     |               |
 
 ### Stack Constraint Check
 

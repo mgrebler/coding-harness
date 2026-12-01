@@ -35,7 +35,7 @@ Wait for the script to complete and relay its output to the user.
 ## What the script does
 
 1. Validates pre-flight conditions (spec.md, plan.md, tasks.md exist)
-2. Runs the test agent to write failing tests for all unchecked [TEST] tasks in tasks.md
+2. Runs the test agent to write failing tests for all unchecked [TEST] tasks in tasks.md, up to 10 tasks of one tasks.md phase per fresh session; each session appends a code map to `code-notes.md`, which later sessions and the implement stage start from
    (skipped if all [TEST] tasks are already checked off)
 3. Runs an iterative two-gate review loop (up to 3 iterations):
    - **Gate 1 — Test critic**: validates task traceability, red-state confirmation, spec

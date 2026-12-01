@@ -20,6 +20,12 @@ NEEDS_ATTENTION = (FAIL, BLOCKED)
 # browser; its evidence is the transcripts the harness wrote for each probe.
 PROBE_METHOD = "probe"
 PROBE_TRANSCRIPT_GLOB = "probe-*.txt"
+# The earlier run of this branch whose PASS an entry carries forward; its
+# recordings and transcripts are in that run's directory.
+CARRIED_FROM = "carried_from"
+# Acceptance scenarios whose PASS shows a success criterion or quickstart
+# section, so it needs no run of its own.
+COVERED_BY = "covered_by"
 
 COMMENT_MARKER_PREFIX = "<!-- ch-6-validate sha="
 
@@ -42,6 +48,11 @@ class Scenario:
     @property
     def from_quickstart(self) -> bool:
         return self.id.startswith("QS-")
+
+    @property
+    def story(self) -> str | None:
+        """The user story an acceptance scenario belongs to (US<n>), else None."""
+        return self.id.split("-")[0] if self.id.startswith("US") else None
 
 
 def _acceptance_scenarios(spec: str) -> list[Scenario]:
@@ -100,12 +111,18 @@ def recording_name(entry: dict) -> str:
     return entry.get("recording") or f"{entry.get('id')}.webm"
 
 
+def entry_dir(entry: dict, run_dir: Path) -> Path:
+    """The run directory holding an entry's recording and transcripts."""
+    carried = entry.get(CARRIED_FROM)
+    return run_dir.parent / carried if isinstance(carried, str) and carried else run_dir
+
+
 def _recording_problem(label: str, entry: dict, run_dir: Path) -> str | None:
     name = recording_name(entry)
     if not isinstance(name, str) or Path(name).name != name or not name.endswith(".webm"):
         return f"{label}: recording {name!r} must be a .webm file name in the run directory"
-    if not (run_dir / name).exists():
-        return f"{label}: no recording at {run_dir / name}"
+    if not (entry_dir(entry, run_dir) / name).exists():
+        return f"{label}: no recording at {entry_dir(entry, run_dir) / name}"
     return None
 
 
@@ -136,11 +153,16 @@ def setup_problem(report: dict) -> str:
     return str(report.get("setup_problem") or "").strip()
 
 
-def check_report(report: dict, scenarios: list[Scenario], run_dir: Path) -> list[str]:
+def check_report(
+    report: dict, scenarios: list[Scenario], run_dir: Path, passed: set[str] | None = None
+) -> list[str]:
     """Problems that make report unusable as evidence — empty when every
     scenario has exactly one well-formed entry, every setup step is recorded,
-    and all of their evidence exists."""
+    and all of their evidence exists. passed is the acceptance scenarios a
+    covered_by entry may cite: by default, those that PASS in report."""
     expected = {s.id: s for s in scenarios}
+    if passed is None:
+        passed = observed_passes(report)
     problems = _setup_problems(report.get("setup", []), run_dir)
     seen = set()
     for entry in report["scenarios"]:
@@ -155,9 +177,21 @@ def check_report(report: dict, scenarios: list[Scenario], run_dir: Path) -> list
             problems.append(f"{sid}: reported more than once")
             continue
         seen.add(sid)
-        problems += entry_problems(entry, expected[sid], run_dir)
+        problems += entry_problems(entry, expected[sid], run_dir, passed)
     problems += [f"{sid}: missing from report" for sid in expected if sid not in seen]
     return problems
+
+
+def observed_passes(report: dict) -> set[str]:
+    """Acceptance scenarios that PASS on evidence of their own."""
+    return {
+        e["id"]
+        for e in report.get("scenarios", [])
+        if isinstance(e, dict)
+        and str(e.get("id", "")).startswith("US")
+        and e.get("verdict") == PASS
+        and not e.get(COVERED_BY)
+    }
 
 
 def _setup_problems(setup, run_dir: Path) -> list[str]:
@@ -177,7 +211,9 @@ def _setup_problems(setup, run_dir: Path) -> list[str]:
     return problems
 
 
-def entry_problems(entry: dict, scenario: Scenario, run_dir: Path) -> list[str]:
+def entry_problems(
+    entry: dict, scenario: Scenario, run_dir: Path, passed: set[str] = frozenset()
+) -> list[str]:
     sid = scenario.id
     verdict = entry.get("verdict")
     if verdict not in VERDICTS:
@@ -188,6 +224,8 @@ def entry_problems(entry: dict, scenario: Scenario, run_dir: Path) -> list[str]:
         return [f"{sid}: a {verdict} verdict needs a non-empty reason"]
     if not str(entry.get("observed", "")).strip() and verdict in (PASS, FAIL):
         return [f"{sid}: a {verdict} verdict needs a non-empty 'observed' description"]
+    if COVERED_BY in entry:
+        return _covered_problems(entry, scenario, passed)
     problems = []
     if verdict in (PASS, FAIL) and entry.get("method") == PROBE_METHOD:
         if not probe_transcripts(entry, run_dir):
@@ -197,12 +235,25 @@ def entry_problems(entry: dict, scenario: Scenario, run_dir: Path) -> list[str]:
     return problems + _evidence_problems(sid, entry)
 
 
+def _covered_problems(entry: dict, scenario: Scenario, passed: set[str]) -> list[str]:
+    sid, covered = scenario.id, entry[COVERED_BY]
+    if scenario.story:
+        return [f"{sid}: only success criteria and quickstart sections can be {COVERED_BY}"]
+    if entry["verdict"] != PASS:
+        return [f"{sid}: only a PASS can be {COVERED_BY} acceptance scenarios"]
+    if not (isinstance(covered, list) and covered):
+        return [f"{sid}: {COVERED_BY} must list acceptance scenario ids"]
+    if unpassed := [c for c in covered if c not in passed]:
+        return [f"{sid}: {COVERED_BY} cites {', '.join(map(str, unpassed))}, which did not PASS"]
+    return []
+
+
 def probe_transcripts(entry: dict, run_dir: Path) -> list[Path]:
     """The harness-written probe transcripts an entry cites as evidence."""
     evidence = entry.get("evidence")
     if not isinstance(evidence, list):
         return []
-    root = run_dir.resolve()
+    root = entry_dir(entry, run_dir).resolve()
     paths = [Path(e).resolve() for e in evidence if isinstance(e, str)]
     return [p for p in paths if p.parent == root and p.match(PROBE_TRANSCRIPT_GLOB) and p.exists()]
 
@@ -252,11 +303,17 @@ def render_markdown(
 
 
 def _evidence_cell(entry: dict, run_dir: Path) -> str:
+    if entry.get(COVERED_BY):
+        return "covered by " + ", ".join(map(str, entry[COVERED_BY]))
     if entry.get("method") == PROBE_METHOD:
         transcripts = probe_transcripts(entry, run_dir)
-        return "probe: " + ", ".join(f"`{p}`" for p in transcripts) if transcripts else "—"
-    recording = run_dir / recording_name(entry)
-    return f"`{recording}`" if recording.exists() else "—"
+        cell = "probe: " + ", ".join(f"`{p}`" for p in transcripts) if transcripts else "—"
+    else:
+        recording = entry_dir(entry, run_dir) / recording_name(entry)
+        cell = f"`{recording}`" if recording.exists() else "—"
+    if carried := entry.get(CARRIED_FROM):
+        cell += f" (passed on `{carried}`)"
+    return cell
 
 
 def _cell(text: str) -> str:

@@ -24,6 +24,32 @@ class TestReadOptional(unittest.TestCase):
             self.assertEqual(files.read_optional(p, "(missing)"), "(missing)")
 
 
+CONSTITUTION = """# Constitution
+Preamble.
+## 2. Stack Constraints
+Node only.
+### Test stack
+vitest.
+## 7. Spec Gate
+Specs first.
+## 12. CI Requirements
+`pnpm test`
+"""
+
+
+class TestConstitutionExcerpt(unittest.TestCase):
+    def test_keeps_the_preamble_and_named_sections_whatever_their_number(self):
+        excerpt = files.constitution_excerpt(CONSTITUTION, ["stack constraints", "CI Requirements"])
+        self.assertIn("Preamble.", excerpt)
+        self.assertIn("vitest.", excerpt)
+        self.assertIn("`pnpm test`", excerpt)
+        self.assertNotIn("Specs first.", excerpt)
+        self.assertIn("left out of this prompt: 7. Spec Gate.", excerpt)
+
+    def test_no_headings_means_the_whole_constitution(self):
+        self.assertEqual(files.constitution_excerpt(CONSTITUTION, []), CONSTITUTION)
+
+
 class TestRequireFiles(unittest.TestCase):
     def test_all_present_does_not_exit(self):
         with tempfile.TemporaryDirectory() as d:

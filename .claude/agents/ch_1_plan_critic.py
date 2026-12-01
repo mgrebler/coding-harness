@@ -91,9 +91,9 @@ Traceability [BLOCKING]: plan references spec.md; every acceptance criterion in 
 addressed; plan references data-model.md and contracts/ where applicable
 
 Constitution Check Completeness [BLOCKING]: the plan's "Constitution Check" table must have
-an explicit ✅/⚠️/N/A verdict AND a non-empty one-line justification for every constitution
-section listed in the template — a blank cell, an omitted row for a section that exists in
-the embedded CONSTITUTION above, or a verdict with no justification is a violation. The
+an explicit ✅/⚠️/N/A verdict AND a non-empty one-line justification for every `##` section
+of the embedded CONSTITUTION above — a blank cell, an omitted row for one of its sections,
+or a verdict with no justification is a violation. The
 "Stack Constraint Check" table must list every dependency/framework/tool/external service
 named anywhere in the plan and mark whether it appears in constitution §2 — a dependency
 that is used in the plan (Technical Context, research.md references, contracts/) but absent

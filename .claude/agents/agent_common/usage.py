@@ -120,11 +120,16 @@ class Timeline:
     """Which pipeline stage, and which step of it, was current at a given time."""
 
     def __init__(self, spec_dir: Path, sessions: list[tuple[datetime, str]] = ()):
+        # Sorted on the time alone: timestamps are whole seconds, so steps that
+        # share one must keep their log order, not sort by stage or step name.
         steps = sorted(
-            (ts, entry["stage"], str(entry.get("step") or ""))
-            for entry in _read_jsonl(spec_dir / pipeline_status.LOG_NAME)
-            if entry.get("stage") in pipeline_status.STAGES
-            and (ts := _parse_ts(entry.get("ts"))) is not None
+            (
+                (ts, entry["stage"], str(entry.get("step") or ""))
+                for entry in _read_jsonl(spec_dir / pipeline_status.LOG_NAME)
+                if entry.get("stage") in pipeline_status.STAGES
+                and (ts := _parse_ts(entry.get("ts"))) is not None
+            ),
+            key=lambda s: s[0],
         )
         self._times = [ts for ts, _, _ in steps]
         self._steps = [(stage, step) for _, stage, step in steps]
