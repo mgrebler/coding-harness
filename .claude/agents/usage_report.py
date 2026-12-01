@@ -39,7 +39,7 @@ def write_html(path: Path, features: list[str]) -> None:
         print(f"[usage-report] Reading {feature}...", file=sys.stderr, flush=True)
         rows[feature] = usage.collect(specs / feature, root, feature)
     with_steps = {f for f in features if (specs / f / pipeline_status.LOG_NAME).exists()}
-    path.write_text(usage.render_html(root.name, rows, with_steps))
+    path.write_text(usage.render_html(root.name, rows, with_steps), encoding="utf-8")
     print(f"[usage-report] Wrote {path} ({len(features)} features).", file=sys.stderr)
 
 

@@ -164,6 +164,32 @@ class TestClaudeMessages(_Case):
         )
         self.assertEqual(set(self.messages()), {"sub"})
 
+    def test_windows_paths_match_however_the_drive_and_separators_were_recorded(self):
+        """A Windows checkout: git gives C:/x, Claude Code names the directory
+        c--x, and transcript cwds mix c:\\x, C:\\x and Git Bash's /c/x."""
+        root = Path("C:/Users/me/proj")
+        project_dir = self.projects / "c--Users-me-proj"
+        cwds = {
+            "lower": "c:\\Users\\me\\proj",
+            "upper": "C:\\Users\\me\\proj",
+            "msys": "/c/Users/me/proj",
+            "subdir": "c:\\Users\\me\\proj\\specs\\012-foo",
+            "other": "c:\\Users\\me\\proj-other",
+        }
+        self.write_transcript(
+            "s1.jsonl",
+            [_assistant(k, "2026-11-20T10:00:00Z", cwd=v) for k, v in cwds.items()],
+            project_dir=project_dir,
+        )
+        found = usage.claude_messages(root, FEATURE, self.projects)
+        self.assertEqual({m["id"] for m in found}, {"lower", "upper", "msys", "subdir"})
+
+    def test_posix_paths_stay_case_sensitive(self):
+        self.write_transcript(
+            "s1.jsonl", [_assistant("m", "2026-11-20T10:00:00Z", cwd="/Workspace")]
+        )
+        self.assertEqual(self.messages(), {})
+
     def test_subagents_and_their_driving_session_carry_the_subagent_type(self):
         self.write_transcript(
             "s2.jsonl",
@@ -516,7 +542,7 @@ class TestHtmlCli(_Case):
         ):
             usage_report.write_html(out, usage_report.all_features())
 
-        data = TestRenderHtml.embedded(out.read_text())
+        data = TestRenderHtml.embedded(out.read_text(encoding="utf-8"))
         self.assertEqual({(r[1], r[2]) for r in data["rows"]}, {(FEATURE, "plan")})
         self.assertEqual(data["features_with_steps"], [f"workspace/{FEATURE}"])
 
