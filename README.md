@@ -668,7 +668,8 @@ For the commit at HEAD, `ch_6_validate_auto.py`:
    `<!-- ch-6-validate-auto:generated-description -->` marker; delete the marker when you edit
    the description and it is left alone from then on. A PR a human opened is never re-described.
 2. Runs the project's `deploy_command`, which must make sure *this commit* is deployed and print
-   its base URL as the last line of stdout. A project with one shared environment wraps this
+   its base URL as the last line of stdout. It may also write `$VALIDATION_RUN_DIR/allowed-origins`
+   for other origins this deploy's browser needs (see `allowed_origins` below). A project with one shared environment wraps this
    and steps 3–6 in its `lock_command`/`unlock_command` (see § Shared environments).
 3. Runs the project's `auth_command`, which must write a Playwright
    [storage-state](https://playwright.dev/docs/auth) file so the browser starts logged in. The
@@ -741,13 +742,13 @@ report and, unless a `lock_command` is set, the cached deploy URL; `auth_command
 
 | Key | Required | Meaning |
 |---|---|---|
-| `deploy_command` | yes | Shell command. Exit 0 and print the deployment's base URL as the last stdout line; exit 3 if the deploy was superseded by a newer commit; any other non-zero exit is a deploy failure. |
+| `deploy_command` | yes | Shell command. Exit 0 and print the deployment's base URL as the last stdout line (optionally writing `$VALIDATION_RUN_DIR/allowed-origins`, see `allowed_origins`); exit 3 if the deploy was superseded by a newer commit; any other non-zero exit is a deploy failure. |
 | `timeout_minutes` | no (20) | Limit on `deploy_command`. |
 | `auth_command` | yes | Shell command, also given `VALIDATION_BASE_URL` and `VALIDATION_STORAGE_STATE`; must write a Playwright storage-state JSON file to `$VALIDATION_STORAGE_STATE`. Typically logs a dedicated test account in. Have it check the saved session is live (e.g. one authenticated request with it) and exit non-zero if not: that fails the stage before any agent starts, instead of the browser agent finding an ended session. |
 | `seed_command` | no | Shell command run after `auth_command`, also given `VALIDATION_BASE_URL`; creates data for the logged-in account that a browser can't (an inbound email, a webhook, a queue message) and prints what it created, which the agent is given. To sign in other members, it writes each one's storage state to `$VALIDATION_RUN_DIR/members/<name>.storage-state.json` (see § Members). Limit 15 minutes. |
 | `lock_command` / `unlock_command` | no (set both or neither) | For a shared environment: `lock_command` must block until the environment is held for this run (non-zero exit fails the stage); `unlock_command` releases it, and runs however the run ends. See § Shared environments. |
 | `lock_timeout_minutes` | no (120) | Limit on `lock_command`, including time spent waiting for another run. |
-| `allowed_origins` | no | Extra origins the browser may load besides the preview's own (e.g. an auth provider). |
+| `allowed_origins` | no | Extra origins the browser may load besides the preview's own (e.g. an auth provider). For origins that vary per deploy (e.g. a per-branch upload bucket), `deploy_command` may instead write `$VALIDATION_RUN_DIR/allowed-origins`: one bare origin per line (`https://host[:port]`, or `http://localhost[:port]`; no path or wildcard), blank lines and `#` comments ignored. Any other line fails the run. A resumed run that reuses the cached URL reads the file again. |
 | `playwright_mcp_version` | no | Pins `@playwright/mcp`. |
 | `max_turns` | no (16 per scenario, at least 300) | Turn budget for the validation agent. Running out ends that pass, not the stage: the agent's saved verdicts are kept and one more pass finishes the missing scenarios. |
 | `agent_notes` | no | Project-specific guidance added to the agent's instructions, e.g. limits on actions that cost money, or scenarios that can't run in a plain browser and should be `BLOCKED`. |

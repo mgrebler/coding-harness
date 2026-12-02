@@ -47,7 +47,8 @@ the status line.
    which it checks and commits them before choosing the commit to validate)
 3. Pushes the feature branch (never forced) and finds or opens its **draft** PR against `main`,
    adding `Closes #N` when the spec came from an issue
-4. Runs the project's `deploy_command`, which prints this commit's preview URL — inside the
+4. Runs the project's `deploy_command`, which prints this commit's preview URL (and may write
+   `$VALIDATION_RUN_DIR/allowed-origins` for other origins this deploy's browser needs) — inside the
    project's `lock_command`/`unlock_command`, when set, for a shared environment
 5. Runs the project's `auth_command`, which writes a logged-in Playwright session file, then
    the optional `seed_command`, which creates data a browser can't (e.g. an inbound email)
