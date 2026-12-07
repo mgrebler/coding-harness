@@ -107,6 +107,7 @@ AGENT_NAME = "ch-6-validate-auto"
 STAGE = "ch-6-validate"
 ESCALATION_FILENAME = "ch-6-validate-escalation.md"
 PLAYWRIGHT_MCP_VERSION = "0.0.84"
+BROWSER_TOOL_PREFIX = "mcp__playwright__browser_"
 RUN_CODE_TOOL = "mcp__playwright__browser_run_code_unsafe"
 SAVE_SESSION_TOOL = "mcp__playwright__browser_storage_state"
 CLOSE_BROWSER_TOOL = "mcp__playwright__browser_close"
@@ -646,19 +647,41 @@ def session_server(config: dict, env: dict, base_url: str, run_dir: Path) -> dic
     return create_sdk_mcp_server("session", tools=tools) if tools else None
 
 
+def _session_save_refusal(
+    state: dict, tool_name: str, to_launch_file: bool, save_first: str
+) -> str | None:
+    # Signing in again needs no save: the session it replaces had ended.
+    if tool_name in (SWITCH_MEMBER_TOOL, CLOSE_BROWSER_TOOL) and not state["saved"]:
+        return save_first
+    if tool_name != SAVE_SESSION_TOOL:
+        return None
+    if state["replaced"]:
+        return (
+            "The next launch's session was replaced since this browser started: close "
+            "it without saving."
+        )
+    if not to_launch_file:
+        return f"Save the session to `{STORAGE_STATE_FILENAME}`."
+    return None
+
+
 def _session_save_gate(run_dir: Path):
     """Refuse browser_close and switch_member until the session is saved back to
     the file the next launch starts from. An app that rotates its session
     cookie or refresh token on use invalidates the starting copy on the first
     page load; 077's run lost its session after one launch and came back 21
-    BLOCKED. After sign_in_again or switch_member replaces that file, the
-    browser must close without saving over it."""
+    BLOCKED. The save must be the last browser action before the close or
+    switch: 094's agent saved, kept browsing, closed, and the next launch
+    presented a refresh token rotated out after the save. After sign_in_again
+    or switch_member replaces that file, the browser must close without saving
+    over it."""
     storage_state = (run_dir / STORAGE_STATE_FILENAME).resolve()
     state = {"saved": False, "replaced": False}
     save_first = (
         f"Save the session first: `browser_storage_state` with filename "
-        f"`{STORAGE_STATE_FILENAME}`. The app may have renewed its session cookie or tokens, "
-        "and the next launch starts from that file."
+        f"`{STORAGE_STATE_FILENAME}`, as the last browser action before this one. The app may "
+        "renew its session cookie or tokens on any page load, and the next launch starts from "
+        "that file."
     )
 
     def deny(reason: str) -> dict:
@@ -671,26 +694,20 @@ def _session_save_gate(run_dir: Path):
         }
 
     async def hook(input_data: dict, tool_use_id, context) -> dict:
-        tool_name = input_data.get("tool_name")
+        tool_name = input_data.get("tool_name") or ""
         filename = (input_data.get("tool_input") or {}).get("filename") or ""
+        to_launch_file = (run_dir.resolve() / filename).resolve() == storage_state
+        reason = _session_save_refusal(state, tool_name, to_launch_file, save_first)
+        if reason:
+            return deny(reason)
         if tool_name in (SIGN_IN_TOOL, SWITCH_MEMBER_TOOL):
-            # Signing in again needs no save: the session it replaces had ended.
-            if tool_name == SWITCH_MEMBER_TOOL and not state["saved"]:
-                return deny(save_first)
             state.update(saved=True, replaced=True)
         elif tool_name == SAVE_SESSION_TOOL:
-            if state["replaced"]:
-                return deny(
-                    "The next launch's session was replaced since this browser started: close "
-                    "it without saving."
-                )
-            if (run_dir.resolve() / filename).resolve() != storage_state:
-                return deny(f"Save the session to `{STORAGE_STATE_FILENAME}`.")
             state["saved"] = True
         elif tool_name == CLOSE_BROWSER_TOOL:
-            if not state["saved"]:
-                return deny(save_first)
             state.update(saved=False, replaced=False)
+        elif tool_name.startswith(BROWSER_TOOL_PREFIX):
+            state["saved"] = False
         return {}
 
     return hook
@@ -1052,7 +1069,7 @@ async def run_validation_agent(
                 ),
                 HookMatcher(
                     matcher="|".join(
-                        (SAVE_SESSION_TOOL, CLOSE_BROWSER_TOOL, SIGN_IN_TOOL, SWITCH_MEMBER_TOOL)
+                        (f"{BROWSER_TOOL_PREFIX}.*", SIGN_IN_TOOL, SWITCH_MEMBER_TOOL)
                     ),
                     hooks=[_session_save_gate(run_dir)],
                 ),

@@ -422,7 +422,8 @@ class TestRunDirScope(unittest.TestCase):
             self.assertEqual(options.disallowed_tools, ["mcp__playwright__browser_run_code_unsafe"])
             scope, session = options.hooks["PreToolUse"]
             self.assertEqual(scope.matcher, "Read|Write")
-            self.assertIn(va.CLOSE_BROWSER_TOOL, session.matcher)
+            for tool in (va.CLOSE_BROWSER_TOOL, "mcp__playwright__browser_navigate"):
+                self.assertRegex(tool, f"^(?:{session.matcher})$")
             self.assertEqual(options.system_prompt["type"], "file")
             self.assertEqual(Path(options.system_prompt["path"]).read_text(), "i" * 200_000)
 
@@ -1097,6 +1098,18 @@ class TestSessionSaveGate(unittest.TestCase):
             )
             self.assertEqual(self._call(hook, va.CLOSE_BROWSER_TOOL), "allow")
             self.assertEqual(self._call(hook, va.CLOSE_BROWSER_TOOL), "deny")
+
+    def test_a_save_followed_by_more_browsing_is_stale(self):
+        """094: the agent saved, kept browsing, then closed; the app had rotated the
+        refresh token since the save and the next launch's session was refused."""
+        with tempfile.TemporaryDirectory() as d:
+            hook = va._session_save_gate(Path(d))
+            self._call(hook, va.SAVE_SESSION_TOOL, filename=va.STORAGE_STATE_FILENAME)
+            self.assertEqual(self._call(hook, f"{va.BROWSER_TOOL_PREFIX}navigate"), "allow")
+            self.assertEqual(self._call(hook, va.CLOSE_BROWSER_TOOL), "deny")
+            self.assertEqual(self._call(hook, va.SWITCH_MEMBER_TOOL), "deny")
+            self._call(hook, va.SAVE_SESSION_TOOL, filename=va.STORAGE_STATE_FILENAME)
+            self.assertEqual(self._call(hook, va.CLOSE_BROWSER_TOOL), "allow")
 
     def test_after_signing_in_again_the_browser_closes_without_saving(self):
         with tempfile.TemporaryDirectory() as d:
