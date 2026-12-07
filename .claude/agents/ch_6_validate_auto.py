@@ -706,7 +706,9 @@ def _session_save_gate(run_dir: Path):
             state["saved"] = True
         elif tool_name == CLOSE_BROWSER_TOOL:
             state.update(saved=False, replaced=False)
-        elif tool_name.startswith(BROWSER_TOOL_PREFIX):
+        # Once the launch file is replaced a save is refused, so clearing `saved`
+        # would leave the browser unable to close.
+        elif tool_name.startswith(BROWSER_TOOL_PREFIX) and not state["replaced"]:
             state["saved"] = False
         return {}
 

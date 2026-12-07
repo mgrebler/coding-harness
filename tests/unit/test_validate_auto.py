@@ -1111,6 +1111,16 @@ class TestSessionSaveGate(unittest.TestCase):
             self._call(hook, va.SAVE_SESSION_TOOL, filename=va.STORAGE_STATE_FILENAME)
             self.assertEqual(self._call(hook, va.CLOSE_BROWSER_TOOL), "allow")
 
+    def test_browsing_after_the_session_is_replaced_still_lets_the_browser_close(self):
+        """Clearing the save after a switch left close needing a save that was refused."""
+        with tempfile.TemporaryDirectory() as d:
+            for replace in (va.SIGN_IN_TOOL, va.SWITCH_MEMBER_TOOL):
+                hook = va._session_save_gate(Path(d))
+                self._call(hook, va.SAVE_SESSION_TOOL, filename=va.STORAGE_STATE_FILENAME)
+                self.assertEqual(self._call(hook, replace), "allow")
+                self._call(hook, f"{va.BROWSER_TOOL_PREFIX}snapshot")
+                self.assertEqual(self._call(hook, va.CLOSE_BROWSER_TOOL), "allow")
+
     def test_after_signing_in_again_the_browser_closes_without_saving(self):
         with tempfile.TemporaryDirectory() as d:
             hook = va._session_save_gate(Path(d))
