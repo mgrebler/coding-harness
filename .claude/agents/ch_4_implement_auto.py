@@ -116,6 +116,17 @@ def preflight(spec_dir: Path, feature: str):
         )
 
 
+def _test_updates_rule(test_stage_enabled: bool) -> str:
+    if not test_stage_enabled:
+        return ""
+    return (
+        "\nIf an existing test fails because this feature deliberately changes the behaviour it "
+        "asserts, leave it failing: add `- <test file>: <test name>: <what the spec changed>` "
+        f"to {TEST_UPDATES_FILENAME} in the feature's specs/ directory and carry on. The test "
+        "phase owns that change."
+    )
+
+
 def impl_agent_definition(
     constitution: str,
     spec: str,
@@ -139,14 +150,6 @@ def impl_agent_definition(
             "3. Run this project's typecheck/build command to confirm it's sound"
         )
     )
-    test_updates_rule = (
-        "\nIf an existing test fails because this feature deliberately changes the behaviour it "
-        "asserts, leave it failing: add `- <test file>: <test name>: <what the spec changed>` "
-        f"to {TEST_UPDATES_FILENAME} in the feature's specs/ directory and carry on. The test "
-        "phase owns that change."
-        if test_stage_enabled
-        else ""
-    )
     tests_intro = (
         "Tests have already been written and confirmed failing by the test phase."
         if test_stage_enabled
@@ -161,7 +164,7 @@ def impl_agent_definition(
 Your sole function is to implement the unchecked tasks your instructions name, in order: [IMPL]
 tasks, and infrastructure/setup tasks with no [TEST]/[IMPL] label.
 
-DO NOT write new test files. DO NOT modify existing test files.{test_updates_rule}
+DO NOT write new test files. DO NOT modify existing test files.{_test_updates_rule(test_stage_enabled)}
 
 For each [IMPL] task:
 {load_test_artifact_step}
@@ -212,6 +215,7 @@ def ci_fix_agent_definition(
     tasks: str,
     ci_failures: str,
     model: str | None = None,
+    test_stage_enabled: bool = True,
 ) -> AgentDefinition:
     return AgentDefinition(
         description="Fixes failing CI checks (typecheck, unit tests, e2e) after both review gates passed.",
@@ -223,7 +227,7 @@ this project's CI checks (see the constitution's CI Requirements section, §12) 
 Your sole function is to fix those failures.
 
 Fix only what is broken by the failures below. Do not add features, do not refactor
-passing code, do not change passing test assertions.
+passing code, do not change passing test assertions.{_test_updates_rule(test_stage_enabled)}
 
 --- CI FAILURES ---
 {ci_failures}
@@ -247,7 +251,8 @@ Key rules:
 - After all fixes, re-run each failing check listed above (its exact command is defined in
   constitution §12 CI Requirements) to confirm it now passes
 - Commit all fixed files: git add <files> && git commit -m "fix: address CI failures"
-- Do not stop until every failing check listed above passes
+- Do not stop until every failing check listed above passes, apart from a test left failing as
+  noted above
 
 {FIX_AGENT_GIT_AND_EXTERNAL_SYSTEM_GUARDRAILS}
 """,
@@ -546,14 +551,26 @@ async def _run_ci_fix_agent(
         "implement",
         "ci-fix-agent",
         lambda model: ci_fix_agent_definition(
-            constitution, spec, plan, tasks, failure_summary, model=model
+            constitution,
+            spec,
+            plan,
+            tasks,
+            failure_summary,
+            model=model,
+            test_stage_enabled=ollama.is_stage_enabled("test"),
         ),
         user_prompt,
     )
 
 
 async def _ci_gate(
-    feature: str, spec_dir: Path, constitution: str, spec: str, plan: str, include_slow: bool
+    feature: str,
+    spec_dir: Path,
+    constitution: str,
+    spec: str,
+    plan: str,
+    base: str,
+    include_slow: bool,
 ) -> str:
     """Run the project's CI checks (quick: everything but e2e/integration; full:
     all), giving the CI fix agent one attempt on failure. Exits the process if CI
@@ -591,6 +608,9 @@ async def _ci_gate(
         pipeline_status.step(f"fixing {scope}")
         tasks = read_file(spec_dir / "tasks.md")
         await _run_ci_fix_agent(feature, constitution, spec, plan, tasks, run.failures)
+        # Before the re-run: a noted test update leaves CI red by design, and 094's
+        # fix agent edited 12 pinned specs that this check then rejected after CI.
+        _stop_on_test_updates(spec_dir, base)
 
         log(f"Re-running {scope} after fix attempt...")
         pipeline_status.step(f"re-running {scope}")
@@ -617,7 +637,7 @@ async def _finish_with_full_ci(
 ) -> None:
     """Record the passing quality review's follow-ups, run full CI, and finish
     the stage — the shared tail of a fresh both-gates PASS and a resumed one."""
-    outcome = await _ci_gate(feature, spec_dir, constitution, spec, plan, include_slow=True)
+    outcome = await _ci_gate(feature, spec_dir, constitution, spec, plan, base, include_slow=True)
     _stop_on_test_updates(spec_dir, base)
     _check_commit_hygiene()
     finish_stage(
@@ -719,7 +739,7 @@ async def run(feature: str):
     # Skipped once a critic iteration has passed: e2e is deferred until both
     # review gates pass, to avoid its ~3 min cost on every iteration.
     if not find_passing_iteration(spec_dir, CRITIC_RESULT_PREFIX):
-        await _ci_gate(feature, spec_dir, agents_constitution, spec, plan, include_slow=False)
+        await _ci_gate(feature, spec_dir, agents_constitution, spec, plan, base, include_slow=False)
         _stop_on_test_updates(spec_dir, base)
 
     passing_quality = find_passing_iteration(spec_dir, QUALITY_RESULT_PREFIX)
