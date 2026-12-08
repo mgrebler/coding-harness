@@ -176,7 +176,7 @@ class TestCiGate(unittest.IsolatedAsyncioTestCase):
                 patch.object(impl_auto, "_run_commands") as run_commands,
             ):
                 outcome = await impl_auto._ci_gate(
-                    "feat", spec_dir, "c", "s", "p", include_slow=True
+                    "feat", spec_dir, "c", "s", "p", "base", include_slow=True
                 )
             run_commands.assert_not_called()
             self.assertIn("SKIPPED", outcome)
@@ -195,12 +195,41 @@ class TestCiGate(unittest.IsolatedAsyncioTestCase):
                     side_effect=[impl_auto.CiRun(False, "boom"), impl_auto.CiRun(True, "")],
                 ),
                 patch.object(impl_auto, "_run_ci_fix_agent", new=AsyncMock()) as fix,
+                patch.object(impl_auto, "_stop_on_test_updates"),
             ):
                 outcome = await impl_auto._ci_gate(
-                    "feat", spec_dir, "c", "s", "p", include_slow=False
+                    "feat", spec_dir, "c", "s", "p", "base", include_slow=False
                 )
             fix.assert_awaited_once()
             self.assertEqual(outcome, "All CI checks passed")
+
+    async def test_a_test_update_noted_by_the_fix_agent_stops_before_the_rerun(self):
+        """094: the fix agent edited 12 specs pinning old UI; the stop came only after CI."""
+        with tempfile.TemporaryDirectory() as d:
+            spec_dir = Path(d)
+            _write_tasks(spec_dir, "- [x] T001 [IMPL] done\n")
+
+            async def note_update(*_):
+                (spec_dir / impl_auto.TEST_UPDATES_FILENAME).write_text(
+                    "- e2e/home.spec.ts: shows tabs: Home tabs changed\n"
+                )
+
+            with (
+                patch.object(impl_auto, "_build_ci_commands", return_value=[("unit", ["x"])]),
+                patch.object(
+                    impl_auto, "_run_commands", return_value=impl_auto.CiRun(False, "boom")
+                ) as run_commands,
+                patch.object(
+                    impl_auto, "_run_ci_fix_agent", new=AsyncMock(side_effect=note_update)
+                ),
+                patch.object(impl_auto, "test_case_edits", return_value={}),
+                patch.object(impl_auto.ollama, "is_stage_enabled", return_value=True),
+                patch.object(impl_auto, "log"),
+                self.assertRaises(SystemExit) as exit_info,
+            ):
+                await impl_auto._ci_gate("feat", spec_dir, "c", "s", "p", "base", include_slow=True)
+            self.assertEqual(exit_info.exception.code, impl_auto.HUMAN_ACTION_EXIT_CODE)
+            run_commands.assert_called_once()
 
 
 class TestCiOutputTail(unittest.TestCase):
@@ -224,12 +253,15 @@ class TestCiEnvironmentStops(unittest.IsolatedAsyncioTestCase):
                 patch.object(impl_auto, "_build_ci_commands", return_value=[("unit", ["x"])]),
                 patch.object(impl_auto, "_run_commands", side_effect=list(runs)),
                 patch.object(impl_auto, "_run_ci_fix_agent", new=AsyncMock()) as fix,
+                patch.object(impl_auto, "_stop_on_test_updates"),
                 patch.object(
                     impl_auto.ollama, "load_allowed_skipped_tests", return_value=allowed or []
                 ),
             ):
                 try:
-                    await impl_auto._ci_gate("feat", spec_dir, "c", "s", "p", include_slow=False)
+                    await impl_auto._ci_gate(
+                        "feat", spec_dir, "c", "s", "p", "base", include_slow=False
+                    )
                     code = None
                 except SystemExit as e:
                     code = e.code
@@ -252,6 +284,17 @@ class TestCiEnvironmentStops(unittest.IsolatedAsyncioTestCase):
 
 
 class TestStopOnTestUpdates(unittest.TestCase):
+    def test_the_ci_fix_agent_notes_test_updates_only_with_a_test_stage(self):
+        """094: the CI-fix agent edited existing specs instead of noting them."""
+
+        def prompt(enabled):
+            return impl_auto.ci_fix_agent_definition(
+                "c", "s", "p", "t", "boom", test_stage_enabled=enabled
+            ).prompt
+
+        self.assertIn(impl_auto.TEST_UPDATES_FILENAME, prompt(True))
+        self.assertNotIn(impl_auto.TEST_UPDATES_FILENAME, prompt(False))
+
     def test_waits_when_the_implementation_agent_noted_a_needed_update(self):
         with tempfile.TemporaryDirectory() as d:
             spec_dir = Path(d)

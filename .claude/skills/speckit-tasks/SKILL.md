@@ -154,7 +154,7 @@ Every task MUST strictly follow this format:
 2. **Task ID**: Sequential number (T001, T002, T003...) in execution order
 3. **Tags**: exactly this grammar, no others:
 
-- `[TEST]`: the task writes failing tests only, no implementation code.
+- `[TEST]`: the task writes failing tests only, no implementation code. Test infrastructure (a mock API, fixtures, helpers) has no red state of its own, so it goes in the `[TEST]` task whose tests use it, never a task of its own.
 - `[IMPL]`: the task writes production code to pass its paired `[TEST]` task's tests and names that task (e.g. "depends on T010"). An `[IMPL]` task with no testable behaviour (a schema migration, infrastructure) says so instead: "no test required — <reason>".
 - No type tag: a task with no testable deliverable of its own — setup, config, orientation, read-and-confirm. The implement stage still does it, and it needs no paired task.
 - `[MANUAL]`, alone and never with `[TEST]` or `[IMPL]`: work an agent cannot do inside the repo — waiting for a human approval, a live/cloud deploy, a real external account, a manual verification checklist, an evaluation run. Agents never perform or check off `[MANUAL]` tasks, so every such task must carry it, and no task that writes repo files may.
