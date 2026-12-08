@@ -166,23 +166,50 @@ def transcripts_dir() -> Path:
     return Path(config_dir) / "projects"
 
 
+_MSYS_DRIVE = re.compile(r"^/([A-Za-z])(?=/|$)")
+_WINDOWS_DRIVE = re.compile(r"^[A-Za-z]:")
+
+
+def _on_drive(root: Path) -> bool:
+    return bool(_WINDOWS_DRIVE.match(str(root)))
+
+
+def _norm_drive_path(path: str) -> str:
+    """One spelling per directory on a Windows checkout, so its paths compare
+    equal however they were recorded. A Windows transcript's cwd can be c:\\x,
+    C:\\x or, from Git Bash, /c/x, and git rev-parse gives C:/x. Only called for
+    a drive-letter root: on POSIX, /c/x is a real directory, not drive c."""
+    path = _MSYS_DRIVE.sub(lambda m: f"{m.group(1)}:", path.replace("\\", "/"))
+    return path.lower().rstrip("/")
+
+
 def _project_dirs(projects: Path, root: Path) -> list[Path]:
     # Claude Code names a project's directory after its cwd with every
     # non-alphanumeric character replaced by "-"; a session started in a
     # subdirectory gets "<slug>-<subdir>". Unrelated projects can share the
-    # prefix, so lines are filtered by cwd as well.
-    slug = re.sub(r"[^A-Za-z0-9]", "-", str(root))
+    # prefix, so lines are filtered by cwd as well. On Windows the drive
+    # letter's case in that name varies, so drive paths match ignoring case.
+    fold = _on_drive(root)
+    slug = re.sub(r"[^A-Za-z0-9]", "-", str(root).lower() if fold else str(root))
     with contextlib.suppress(OSError):
         return [
             d
             for d in projects.iterdir()
-            if d.is_dir() and (d.name == slug or d.name.startswith(slug + "-"))
+            if d.is_dir()
+            and (
+                (name := d.name.lower() if fold else d.name) == slug or name.startswith(slug + "-")
+            )
         ]
     return []
 
 
 def _under(cwd, root: Path) -> bool:
-    return isinstance(cwd, str) and (cwd == str(root) or cwd.startswith(f"{root}/"))
+    if not isinstance(cwd, str):
+        return False
+    root_path = str(root)
+    if _on_drive(root):
+        cwd, root_path = _norm_drive_path(cwd), _norm_drive_path(root_path)
+    return cwd == root_path or cwd.startswith(f"{root_path}/")
 
 
 def _invokes_specify(entry: dict) -> bool:
@@ -532,7 +559,7 @@ def render_html(project: str, features: dict[str, list[dict]], with_steps: set[s
     }
     # "</" inside the data would close the script element that holds it.
     payload = json.dumps(data, separators=(",", ":")).replace("</", "<\\/")
-    return _EXPLORER_TEMPLATE.read_text().replace(_EXPLORER_PLACEHOLDER, payload)
+    return _EXPLORER_TEMPLATE.read_text(encoding="utf-8").replace(_EXPLORER_PLACEHOLDER, payload)
 
 
 def project_root() -> Path:
