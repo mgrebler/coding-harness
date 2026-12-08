@@ -176,7 +176,6 @@ manage_gitignore() {
 .claude/agents/agent_common/
 .claude/agents/ch_*.py
 .claude/agents/semble-search.md
-.claude/agents/usage_report.py
 
 # .claude/skills — harness-owned skill dirs, matched by naming convention so new
 # ch-N-*/speckit-* skills are picked up automatically without editing this list
