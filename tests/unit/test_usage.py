@@ -190,6 +190,21 @@ class TestClaudeMessages(_Case):
         )
         self.assertEqual(self.messages(), {})
 
+    def test_a_posix_root_under_a_one_letter_directory_is_not_a_drive(self):
+        """/w/proj is a directory, not Git Bash's drive w:; reading it as one
+        looked for c--proj-style project directories and found nothing."""
+        root = Path("/w/proj")
+        self.write_transcript(
+            "s1.jsonl",
+            [
+                _assistant("m", "2026-11-20T10:00:00Z", cwd="/w/proj"),
+                _assistant("other", "2026-11-20T10:00:00Z", cwd="/w/Proj"),
+            ],
+            project_dir=self.projects / "-w-proj",
+        )
+        found = usage.claude_messages(root, FEATURE, self.projects)
+        self.assertEqual({m["id"] for m in found}, {"m"})
+
     def test_subagents_and_their_driving_session_carry_the_subagent_type(self):
         self.write_transcript(
             "s2.jsonl",

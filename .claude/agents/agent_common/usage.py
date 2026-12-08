@@ -165,16 +165,17 @@ _MSYS_DRIVE = re.compile(r"^/([A-Za-z])(?=/|$)")
 _WINDOWS_DRIVE = re.compile(r"^[A-Za-z]:")
 
 
-def _norm_path(path: str) -> str:
-    """One spelling per directory, so Windows paths compare equal however they
-    were recorded. A Windows transcript's cwd can be c:\\x, C:\\x or, from Git
-    Bash, /c/x, and git rev-parse gives C:/x. Drive paths are case-insensitive,
-    so they are lowercased; POSIX paths are left exactly as they are."""
-    path = path.replace("\\", "/")
-    path = _MSYS_DRIVE.sub(lambda m: f"{m.group(1)}:", path)
-    if _WINDOWS_DRIVE.match(path):
-        path = path.lower()
-    return path.rstrip("/") or "/"
+def _on_drive(root: Path) -> bool:
+    return bool(_WINDOWS_DRIVE.match(str(root)))
+
+
+def _norm_drive_path(path: str) -> str:
+    """One spelling per directory on a Windows checkout, so its paths compare
+    equal however they were recorded. A Windows transcript's cwd can be c:\\x,
+    C:\\x or, from Git Bash, /c/x, and git rev-parse gives C:/x. Only called for
+    a drive-letter root: on POSIX, /c/x is a real directory, not drive c."""
+    path = _MSYS_DRIVE.sub(lambda m: f"{m.group(1)}:", path.replace("\\", "/"))
+    return path.lower().rstrip("/")
 
 
 def _project_dirs(projects: Path, root: Path) -> list[Path]:
@@ -183,9 +184,8 @@ def _project_dirs(projects: Path, root: Path) -> list[Path]:
     # subdirectory gets "<slug>-<subdir>". Unrelated projects can share the
     # prefix, so lines are filtered by cwd as well. On Windows the drive
     # letter's case in that name varies, so drive paths match ignoring case.
-    norm_root = _norm_path(str(root))
-    slug = re.sub(r"[^A-Za-z0-9]", "-", norm_root)
-    fold = bool(_WINDOWS_DRIVE.match(norm_root))
+    fold = _on_drive(root)
+    slug = re.sub(r"[^A-Za-z0-9]", "-", str(root).lower() if fold else str(root))
     with contextlib.suppress(OSError):
         return [
             d
@@ -201,8 +201,10 @@ def _project_dirs(projects: Path, root: Path) -> list[Path]:
 def _under(cwd, root: Path) -> bool:
     if not isinstance(cwd, str):
         return False
-    cwd, root_path = _norm_path(cwd), _norm_path(str(root))
-    return cwd == root_path or cwd.startswith(f"{root_path.rstrip('/')}/")
+    root_path = str(root)
+    if _on_drive(root):
+        cwd, root_path = _norm_drive_path(cwd), _norm_drive_path(root_path)
+    return cwd == root_path or cwd.startswith(f"{root_path}/")
 
 
 def _invokes_specify(entry: dict) -> bool:
