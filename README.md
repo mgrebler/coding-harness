@@ -1118,7 +1118,7 @@ Fresh input, cache writes, cache reads and output are separate columns. Cache re
 - **Stage and step:** each response gets the stage and step of the latest `pipeline-status.log` entry at or before it, or, before the first (the log is missing or was cleared after an earlier run), the stage of the latest harness session going by its agent. Before any harness work it's `specify`; a session whose agent names no stage is `unknown`.
   - A harness session keeps the step it started in, even if its last turns land after the next step is logged.
   - Interactive work counts toward the step that was running, or the one it last stopped at. For example, fixing an escalation shows under that stage's `escalated` step.
-  - Interactive work after the harness's last activity, such as PR review, CI fixes or live checks, goes under a final `after pipeline` stage. If the pipeline stopped on an escalation or a usage limit, that work stays with the step that stopped. Without a step log, it moves only when the last harness session was docs or validate.
+  - Interactive work after the harness's last activity, such as PR review, CI fixes or live checks, goes under a final `after pipeline` stage. If the pipeline stopped on an escalation or a usage limit, that work stays with the step that stopped, except a validate escalation: ch-6 hands every report that isn't all PASS to a human that way, so it counts as the pipeline's end. Without a step log, it moves only when the last harness session was docs or validate.
 
 ### Limits
 
