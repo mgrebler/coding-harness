@@ -207,6 +207,10 @@ class TestRedStateIssue(unittest.TestCase):
         artifact = "§19 REGRESSION-GUARD EXCEPTION\nError: connect ECONNREFUSED 127.0.0.1:5432"
         self.assertIsNotNone(pc.red_state_issue(artifact))
 
+    def test_a_setup_only_test_update_needs_no_failing_run(self):
+        artifact = "No red state (setup-only): the helper's role name was misspelt\nTests 9 passed"
+        self.assertIsNone(pc.red_state_issue(artifact))
+
 
 class TestTaskFormatAnalysis(unittest.TestCase):
     """The grammar speckit-tasks/SKILL.md defines; the old analysis flagged every

@@ -4,6 +4,7 @@ never-awaited impl-agent call silently truncated the implementation and let the
 script proceed straight into a doomed CI run). No LLM calls (local_agent_loop.
 run_generation is mocked)."""
 
+import asyncio
 import json
 import os
 import sys
@@ -195,7 +196,7 @@ class TestCiGate(unittest.IsolatedAsyncioTestCase):
                     side_effect=[impl_auto.CiRun(False, "boom"), impl_auto.CiRun(True, "")],
                 ),
                 patch.object(impl_auto, "_run_ci_fix_agent", new=AsyncMock()) as fix,
-                patch.object(impl_auto, "_stop_on_test_updates"),
+                patch.object(impl_auto, "_settle_test_updates", new=AsyncMock(return_value=False)),
             ):
                 outcome = await impl_auto._ci_gate(
                     "feat", spec_dir, "c", "s", "p", "base", include_slow=False
@@ -203,33 +204,30 @@ class TestCiGate(unittest.IsolatedAsyncioTestCase):
             fix.assert_awaited_once()
             self.assertEqual(outcome, "All CI checks passed")
 
-    async def test_a_test_update_noted_by_the_fix_agent_stops_before_the_rerun(self):
+    async def test_test_updates_are_settled_before_the_rerun(self):
         """094: the fix agent edited 12 specs pinning old UI; the stop came only after CI."""
         with tempfile.TemporaryDirectory() as d:
             spec_dir = Path(d)
             _write_tasks(spec_dir, "- [x] T001 [IMPL] done\n")
+            order = []
 
-            async def note_update(*_):
-                (spec_dir / impl_auto.TEST_UPDATES_FILENAME).write_text(
-                    "- e2e/home.spec.ts: shows tabs: Home tabs changed\n"
-                )
+            def ci(_commands):
+                order.append("ci")
+                return impl_auto.CiRun(len(order) > 1, "boom")
+
+            async def settle(*_):
+                order.append("settle")
+                return True
 
             with (
                 patch.object(impl_auto, "_build_ci_commands", return_value=[("unit", ["x"])]),
-                patch.object(
-                    impl_auto, "_run_commands", return_value=impl_auto.CiRun(False, "boom")
-                ) as run_commands,
-                patch.object(
-                    impl_auto, "_run_ci_fix_agent", new=AsyncMock(side_effect=note_update)
-                ),
-                patch.object(impl_auto, "test_case_edits", return_value={}),
-                patch.object(impl_auto.ollama, "is_stage_enabled", return_value=True),
+                patch.object(impl_auto, "_run_commands", side_effect=ci),
+                patch.object(impl_auto, "_run_ci_fix_agent", new=AsyncMock()),
+                patch.object(impl_auto, "_settle_test_updates", new=AsyncMock(side_effect=settle)),
                 patch.object(impl_auto, "log"),
-                self.assertRaises(SystemExit) as exit_info,
             ):
                 await impl_auto._ci_gate("feat", spec_dir, "c", "s", "p", "base", include_slow=True)
-            self.assertEqual(exit_info.exception.code, impl_auto.HUMAN_ACTION_EXIT_CODE)
-            run_commands.assert_called_once()
+            self.assertEqual(order, ["ci", "settle", "ci"])
 
 
 class TestCiOutputTail(unittest.TestCase):
@@ -253,7 +251,7 @@ class TestCiEnvironmentStops(unittest.IsolatedAsyncioTestCase):
                 patch.object(impl_auto, "_build_ci_commands", return_value=[("unit", ["x"])]),
                 patch.object(impl_auto, "_run_commands", side_effect=list(runs)),
                 patch.object(impl_auto, "_run_ci_fix_agent", new=AsyncMock()) as fix,
-                patch.object(impl_auto, "_stop_on_test_updates"),
+                patch.object(impl_auto, "_settle_test_updates", new=AsyncMock(return_value=False)),
                 patch.object(
                     impl_auto.ollama, "load_allowed_skipped_tests", return_value=allowed or []
                 ),
@@ -283,7 +281,7 @@ class TestCiEnvironmentStops(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(code)
 
 
-class TestStopOnTestUpdates(unittest.TestCase):
+class TestSettleTestUpdates(unittest.TestCase):
     def test_the_ci_fix_agent_notes_test_updates_only_with_a_test_stage(self):
         """094: the CI-fix agent edited existing specs instead of noting them."""
 
@@ -295,25 +293,66 @@ class TestStopOnTestUpdates(unittest.TestCase):
         self.assertIn(impl_auto.TEST_UPDATES_FILENAME, prompt(True))
         self.assertNotIn(impl_auto.TEST_UPDATES_FILENAME, prompt(False))
 
-    def test_waits_when_the_implementation_agent_noted_a_needed_update(self):
+    def _settle(self, spec_dir, notes="", edits=None, problems=(), review=()):
+        if notes:
+            (spec_dir / impl_auto.TEST_UPDATES_FILENAME).write_text(notes)
+        _write_tasks(spec_dir, "## Phase 2\n- [x] T001 [TEST] a\n- [x] T002 [IMPL] b\n")
+        with (
+            patch.object(impl_auto, "test_case_edits", return_value=edits or {}) as find_edits,
+            patch.object(impl_auto.ollama, "is_stage_enabled", return_value=True),
+            patch.object(impl_auto.git, "head_commit", side_effect=["since", "settled"]),
+            patch.object(impl_auto, "_restore_test_files") as restore,
+            patch.object(impl_auto.local_agent_loop, "run_agent", new=AsyncMock()) as agent,
+            patch.object(impl_auto.test_updates, "update_problems", return_value=list(problems)),
+            patch.object(
+                impl_auto, "_review_test_updates", new=AsyncMock(return_value=list(review))
+            ),
+            patch.object(impl_auto, "log"),
+        ):
+            settled = asyncio.run(impl_auto._settle_test_updates("feat", spec_dir, "base"))
+        return settled, agent, restore, find_edits
+
+    def test_noted_updates_become_test_tasks_for_the_test_agent(self):
         with tempfile.TemporaryDirectory() as d:
             spec_dir = Path(d)
-            (spec_dir / impl_auto.TEST_UPDATES_FILENAME).write_text(
-                "- tests/nav.test.ts: shows four sections: Settings replaces Family\n"
+            settled, agent, restore, _ = self._settle(
+                spec_dir,
+                notes="- tests/nav.test.ts: shows four sections: Settings replaces Family\n",
+                edits={"tests/old.spec.ts": ["-  expect(tabs).toHaveCount(3)"]},
             )
-            with (
-                patch.object(impl_auto, "test_case_edits", return_value={}),
-                patch.object(impl_auto.ollama, "is_stage_enabled", return_value=True),
-                patch.object(impl_auto, "log"),
-                self.assertRaises(SystemExit) as exit_info,
-            ):
-                impl_auto._stop_on_test_updates(spec_dir, "base")
-            self.assertEqual(exit_info.exception.code, impl_auto.HUMAN_ACTION_EXIT_CODE)
+            self.assertTrue(settled)
+            tasks = (spec_dir / "tasks.md").read_text()
+            self.assertIn("- [ ] T003 [TEST] Update `tests/nav.test.ts`", tasks)
+            self.assertIn("- [ ] T004 [TEST] Update `tests/old.spec.ts`", tasks)
+            restore.assert_called_once_with("base", ["tests/old.spec.ts"])
+            brief = agent.await_args.args[4]
+            self.assertIn("run_against_start.py base --", brief)
+            self.assertIn("T003", brief)
+            self.assertFalse((spec_dir / impl_auto.TEST_UPDATES_FILENAME).exists())
+            self.assertEqual(
+                (spec_dir / impl_auto.TEST_UPDATES_SETTLED_FILENAME).read_text().strip(), "settled"
+            )
 
-    def test_passes_with_no_notes_or_edits(self):
-        with (
-            tempfile.TemporaryDirectory() as d,
-            patch.object(impl_auto, "test_case_edits", return_value={}),
-            patch.object(impl_auto.ollama, "is_stage_enabled", return_value=True),
+    def test_a_settled_pass_moves_the_base_for_later_edit_checks(self):
+        with tempfile.TemporaryDirectory() as d:
+            spec_dir = Path(d)
+            (spec_dir / impl_auto.TEST_UPDATES_SETTLED_FILENAME).write_text("settled\n")
+            settled, agent, _, find_edits = self._settle(spec_dir)
+            self.assertFalse(settled)
+            agent.assert_not_awaited()
+            find_edits.assert_called_once_with("settled")
+
+    def test_a_human_decides_when_the_update_falls_short_or_passes_run_out(self):
+        notes = "- tests/nav.test.ts: shows four sections: Settings replaces Family\n"
+        for kwargs in (
+            {"problems": ["T003 is not checked in tasks.md"]},
+            {"review": ["tests/nav.test.ts: an assertion was dropped"]},
+            {"passes": impl_auto.MAX_TEST_UPDATE_PASSES},
         ):
-            impl_auto._stop_on_test_updates(Path(d), "base")
+            with self.subTest(**kwargs), tempfile.TemporaryDirectory() as d:
+                spec_dir = Path(d)
+                if passes := kwargs.pop("passes", 0):
+                    (spec_dir / impl_auto.TEST_UPDATE_PASSES_FILENAME).write_text(f"{passes}\n")
+                with self.assertRaises(SystemExit) as exit_info:
+                    self._settle(spec_dir, notes=notes, **kwargs)
+                self.assertEqual(exit_info.exception.code, impl_auto.HUMAN_ACTION_EXIT_CODE)

@@ -143,12 +143,18 @@ Review the failing test files. Then:
 `ch-4-implement-auto` stops and waits for you (exit 4), rather than spending fix attempts or
 critic iterations, when:
 
-- **An existing test needs changing.** The feature changes behaviour an existing test asserts,
-  and the test phase didn't update it. The implementation agent lists such tests in
-  `specs/NNN-feature/test-updates-needed.md`, and any test case it edited anyway is detected
-  from git. Add a `[TEST]` task per affected file, make each update as a test-phase commit
-  (subject `test: ...`) with its red output, delete that file, and re-run. The tasks agent is
-  told to find these tests up front, so this should be rare.
+- **An existing test needs changing and the automatic update fell short.** When the feature
+  changes behaviour an existing test asserts and the test phase didn't update it, the
+  implementation agent lists the test in `specs/NNN-feature/test-updates-needed.md` (any test
+  case it edited anyway is detected from git). The stage then makes the updates itself: it adds
+  a `[TEST]` task per affected file under "Test updates found during implementation", undoes
+  the implementation's own edits to those files, and has the test agent redo each update as a
+  test-phase commit (subject `test: ...`). The red output is captured against the code from
+  before the implementation, which `.claude/agents/run_against_start.py <start-commit> --
+  <command>` puts in place while the command runs; a setup-only fix with no assertion changed
+  is declared as such instead. A review then checks no assertion was weakened beyond what the
+  spec requires. It stops for you only if a check fails, or after two such passes in a stage;
+  then finish the update by hand the same way, delete that file, and re-run.
 - **CI failed on its environment, not the code**, for example a database refusing connections
   or a full disk. Fix the environment and re-run.
 - **CI passed but skipped whole test files**, which usually means a suite gated on a missing

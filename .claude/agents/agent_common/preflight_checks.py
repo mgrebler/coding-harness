@@ -436,7 +436,9 @@ _GENUINE_FAILURE_PATTERNS = [
 # artifact the check rejected in specs/087, 016 and 017 was one, which cost two
 # wasted kickback sessions each; whether the exception is justified is the
 # test critic's call, not a pattern match's.
-_REGRESSION_GUARD_RE = re.compile(r"(?i)regression[- ]guard exception")
+# A test update that fixes setup only (a helper, a type error), with no
+# assertion changed, has nothing to fail first: agent_common/test_updates.py.
+_REGRESSION_GUARD_RE = re.compile(r"(?i)regression[- ]guard exception|no red state \(setup-only\)")
 _REGRESSION_GUARD_HEADER_CHARS = 2000
 
 
@@ -556,7 +558,7 @@ def oversized_committed_files(
 _TEST_CASE_LINE_RE = re.compile(
     r"(?<![.\w])(?:it|test|describe)(?:\.\w+)*\s*\(|\bexpect\s*\(|^\s*def test_\w+|^\s*assert\b"
 )
-_TEST_PHASE_SUBJECT_RE = re.compile(r"^test(\(.*\))?:")
+TEST_PHASE_SUBJECT_RE = re.compile(r"^test(\(.*\))?:")
 
 
 def _git_out(*args: str) -> str:
@@ -594,7 +596,7 @@ def test_case_edits(base: str) -> dict[str, list[str]]:
     edits: dict[str, list[str]] = {}
     for entry in _git_out("log", "--format=%H %s", f"{base}..HEAD").splitlines():
         sha, _, subject = entry.partition(" ")
-        if _TEST_PHASE_SUBJECT_RE.match(subject):
+        if TEST_PHASE_SUBJECT_RE.match(subject):
             continue
         for path, lines in _test_case_lines(
             _git_out("show", "-U0", "--format=", sha), existing
