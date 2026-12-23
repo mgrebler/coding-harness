@@ -109,6 +109,19 @@ def stuck_reasons(spec_dir: Path, lines: list[str], limit: int = 400) -> list[st
     return reasons
 
 
+def _progress(
+    tasks: str, group: list[str], pending: Callable[[str], list[str]], attempt: int
+) -> str:
+    """The group's task range and how much of the stage is done, e.g. "T021..T030
+    (20/57 done)": "1/2" (the attempt) used to read like halfway for most of a stage."""
+    ids = [task_id for line in group if (task_id := _task_id(line))]
+    span = f"{ids[0]}..{ids[-1]}" if len(ids) > 1 else "".join(ids)
+    total = len(pending(re.sub(r"(?m)^(\s*-\s*)\[[xX]\]", r"\1[ ]", tasks)))
+    done = total - len(pending(tasks))
+    retry = ", retry" if attempt > 1 else ""
+    return f"{span} ({done}/{total} done{retry})"
+
+
 async def run_in_groups(
     log,
     feature: str,
@@ -132,5 +145,5 @@ async def run_in_groups(
             return tasks
         last = group
         log(f"{step.capitalize()}: {len(group)} task(s), attempt {attempt}/{MAX_ATTEMPTS}...")
-        pipeline_status.step(step, attempt, MAX_ATTEMPTS)
+        pipeline_status.step(step, detail=_progress(tasks, group, pending, attempt))
         await run_group(tasks, group_brief(feature, group, spec_dir))

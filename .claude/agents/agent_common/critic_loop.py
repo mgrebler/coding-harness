@@ -820,6 +820,10 @@ def run_cli(
             resume_at = reset + _LIMIT_RESET_MARGIN
             log(f"Waiting until {resume_at:%H:%M} UTC, then resuming. Ctrl-C to stop instead.")
             time.sleep((resume_at - now).total_seconds())
+        except SystemExit as e:
+            if e.code == console.HUMAN_ACTION_EXIT_CODE:
+                pipeline_status.step(pipeline_status.WAITING)
+            raise
         except (CLIConnectionError, ProcessError) as e:
             if retried_crash:
                 raise

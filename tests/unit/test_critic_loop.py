@@ -172,6 +172,20 @@ class TestRunCli(unittest.TestCase):
         self.assertEqual(cm.exception.code, console.USAGE_LIMIT_EXIT_CODE)
         mock_run.assert_called_once_with(run_coro.return_value)
 
+    def test_a_stop_for_human_action_is_recorded_as_waiting(self):
+        """A WAITING stop showed as "stopped at implementing", the same as a crash."""
+        for code, waiting in ((console.HUMAN_ACTION_EXIT_CODE, True), (1, False)):
+            with (
+                patch.object(sys, "argv", ["ch_4_implement_auto.py", "--feature", "foo"]),
+                patch.object(critic_loop.asyncio, "run", side_effect=SystemExit(code)),
+                patch.object(critic_loop.pipeline_status, "step") as step,
+                self.assertRaises(SystemExit) as cm,
+            ):
+                critic_loop.run_cli("ch-4-implement-auto", "Implement", MagicMock())
+            self.assertEqual(cm.exception.code, code)
+            steps = [c.args[0] for c in step.call_args_list]
+            self.assertEqual(pipeline_status.WAITING in steps, waiting)
+
 
 def _write_result(spec_dir, prefix, iteration, status, **extra):
     data = {"status": status, **extra}

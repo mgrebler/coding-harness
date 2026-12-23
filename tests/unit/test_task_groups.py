@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / ".claude/agents"))
 from agent_common import task_groups
@@ -107,6 +108,21 @@ class TestRunInGroups(unittest.IsolatedAsyncioTestCase):
         result, briefs = await self._run(TASKS, lambda *_: None)
         self.assertEqual(len(briefs), task_groups.MAX_ATTEMPTS)
         self.assertEqual(result, TASKS)
+
+    async def test_the_status_shows_the_group_and_progress_through_the_stage(self):
+        """The status read "implementing 1/2" (the attempt) for nearly the whole stage."""
+
+        def agent(spec_dir, current, _brief):
+            if "- [ ] T002" in current:
+                (spec_dir / "tasks.md").write_text(current.replace("- [ ] T002", "- [x] T002"))
+
+        with patch.object(task_groups.pipeline_status, "step") as step:
+            await self._run(TASKS, agent)
+        self.assertEqual(
+            [c.kwargs["detail"] for c in step.call_args_list],
+            ["T002 (1/4 done)", "T003..T004 (2/4 done)", "T003..T004 (2/4 done, retry)"],
+        )
+        self.assertEqual({c.args for c in step.call_args_list}, {("implementing",)})
 
     async def test_partial_progress_starts_the_attempts_again(self):
         tasks = "## Phase 1\n- [ ] T001 [IMPL] a\n- [ ] T002 [IMPL] b\n"

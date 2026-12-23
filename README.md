@@ -1035,9 +1035,11 @@ While a `ch-*-auto` stage or `/ch-plan-to-implement-auto` is running, the Claude
 |---|---|
 | `✓` | stage complete (its `*-auto-complete` marker exists) |
 | `▶ <step> i/max · 14m` | running: current step, critic iteration or attempt, time on this step |
+| `▶ implementing T021..T030 (20/57 done) · 9m` | test or implement stage: the task group a fresh session is working on and how many of the stage's tasks are done; `retry` is added when a group that made no progress gets its second and last try |
+| `⏸ waiting for you` | the stage stopped for something only you can do (exit 4); its log says what |
 | `⚠ escalated` | stage wrote an escalation and is waiting for your `-review.md` |
 | `⏸ paused` | hit a Claude usage/session limit; waits for the reset and resumes when it's under 6 hours away, otherwise stops for you to re-run |
-| `✗ stopped at <step>` | the stage's process exited mid-step (CI failure, crash, Ctrl-C) |
+| `✗ stopped at <step>` | the stage's process exited mid-step otherwise (CI failure, crash, Ctrl-C) |
 | `⊘` | stage disabled via `.specify/pipeline.json` `stages` |
 | `·` | not started |
 
