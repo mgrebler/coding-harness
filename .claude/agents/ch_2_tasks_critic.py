@@ -16,7 +16,7 @@ Exit codes:
 
 from pathlib import Path
 
-from agent_common.files import CONSTITUTION_PATH, read_required
+from agent_common.files import CONSTITUTION_PATH, read_required, with_accepted_amendments
 from agent_common.ollama import is_stage_enabled, run_local_critic_cli
 from agent_common.preflight_checks import analyze_task_format as _analyze_task_format
 from agent_common.preflight_checks import task_tag_grammar
@@ -147,6 +147,7 @@ def main():
             CONSTITUTION_PATH,
             *(spec_dir / name for name in ("spec.md", "plan.md", "tasks.md")),
         )
+        constitution = with_accepted_amendments(constitution, spec_dir)
 
         # Without the previous findings the §T3 "don't flip a prior request" rule had
         # nothing to check against, and hosted critics reversed their own demands.

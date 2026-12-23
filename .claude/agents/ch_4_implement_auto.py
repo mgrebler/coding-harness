@@ -65,6 +65,7 @@ from agent_common.files import (
     read_memory,
     read_optional,
     require_spec_files,
+    with_accepted_amendments,
     write_file,
 )
 from agent_common.followup import record_non_blocking_concerns
@@ -518,7 +519,7 @@ async def _run_test_update_agent(
         "test",
         "test-agent",
         lambda model: test_agent_definition(
-            ollama.agent_constitution("test"),
+            ollama.agent_constitution("test", spec_dir),
             read_file(spec_dir / "spec.md"),
             read_file(spec_dir / "plan.md"),
             tasks,
@@ -855,8 +856,8 @@ async def run(feature: str):
     baseline_dirty = stage_dirty_baseline(spec_dir, "ch-4-implement", git.dirty_files)
     base = stage_start_commit(spec_dir, "ch-4-implement", git.head_commit)
 
-    constitution = read_file(CONSTITUTION_PATH)
-    agents_constitution = ollama.agent_constitution("implement")
+    constitution = with_accepted_amendments(read_file(CONSTITUTION_PATH), spec_dir)
+    agents_constitution = ollama.agent_constitution("implement", spec_dir)
     spec = read_file(spec_dir / "spec.md")
     plan = read_file(spec_dir / "plan.md")
     tasks = read_file(spec_dir / "tasks.md")

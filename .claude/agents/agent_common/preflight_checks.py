@@ -326,6 +326,22 @@ _PENDING_APPROVALS_RE = re.compile(
 _NONE_PENDING_RE = re.compile(r"(?i)^[*_]*(none|no open items|nothing pending)\b")
 
 
+AMENDMENT_SPLIT_RULE = """\
+- "## Pending Human Approvals" (the pipeline stops before tasks until a human applies them):
+  constitution amendments that add or replace technology (a §2 stack row, a new external
+  service), change what a security, privacy, tenancy, residency or cost rule allows, or make
+  a large architectural change (a new deployable, datastore or API style).
+- "## Amendments to Apply" (no stop; the pipeline treats them as in force and a human
+  applies them at the end): architecture.md and decision-log updates that describe this
+  plan, and constitution wording changes that only record what the approved spec already
+  requires. Write `None.` under a section with nothing in it."""
+"""Shared by the plan agent's prompt and the plan critic. 7 of the 18 approval
+stops in sprognoggin's 077-104 held only architecture.md updates or constitution
+clarifications, each waiting for a human who then agreed."""
+
+_STACK_TABLE_ROW_RE = re.compile(r"^\|([^|]+)\|([^|]*)\|([^|]*)\|\s*$", re.MULTILINE)
+
+
 def pending_human_approvals(plan: str) -> list[str]:
     """The bullets under plan.md's "## Pending Human Approvals" section —
     governance amendments only a human may apply. specs/001, 005 and 006 each
@@ -341,6 +357,19 @@ def pending_human_approvals(plan: str) -> list[str]:
     if lines and _NONE_PENDING_RE.match(lines[0]):
         return []
     return [line for line in lines if line.startswith(("- ", "* "))]
+
+
+def unlisted_stack_amendments(plan: str) -> list[str]:
+    """The Stack Constraint Check entries marked as needing an amendment while
+    Pending Human Approvals lists nothing: new technology filed as an amendment
+    to apply at the end, which would let tasks start without a human."""
+    if pending_human_approvals(plan):
+        return []
+    return [
+        first.replace("*", "").strip()
+        for first, _, needed in _STACK_TABLE_ROW_RE.findall(plan)
+        if needed.replace("*", "").strip().lower().startswith("yes")
+    ]
 
 
 # Anchored on the checkbox + task ID starting the (stripped) line, mirroring

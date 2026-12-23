@@ -58,7 +58,13 @@ from agent_common.driving_agent import (
     FIX_AGENT_GIT_AND_EXTERNAL_SYSTEM_GUARDRAILS,
     HUMAN_REVIEW_ATTESTATION_GUARDRAIL,
 )
-from agent_common.files import CONSTITUTION_PATH, read_file, read_memory, require_spec_files
+from agent_common.files import (
+    CONSTITUTION_PATH,
+    read_file,
+    read_memory,
+    require_spec_files,
+    with_accepted_amendments,
+)
 from agent_common.preflight_checks import (
     oversized_committed_files,
     unchecked_task_lines,
@@ -376,8 +382,8 @@ async def run(feature: str):
 
     preflight(spec_dir, feature)
 
-    constitution = read_file(CONSTITUTION_PATH)
-    agents_constitution = ollama.agent_constitution("test")
+    constitution = with_accepted_amendments(read_file(CONSTITUTION_PATH), spec_dir)
+    agents_constitution = ollama.agent_constitution("test", spec_dir)
     spec = read_file(spec_dir / "spec.md")
     plan = read_file(spec_dir / "plan.md")
     tasks = read_file(spec_dir / "tasks.md")

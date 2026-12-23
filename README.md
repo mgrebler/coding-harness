@@ -221,7 +221,9 @@ This chains the stages — plan, tasks, test, implement, docs, and validate when
 
 The pipeline stops for you in three situations:
 
-- **Pending governance amendments.** If plan.md lists anything under `## Pending Human Approvals`, the pipeline stops before tasks (exit code 4). Agents may never edit `.specify/memory/`. Apply or reject each amendment yourself, replace the list with `None.`, and re-run.
+- **Pending governance amendments.** The plan sorts the governance changes it proposes into two sections. Agents may never edit `.specify/memory/`.
+  - `## Pending Human Approvals`: constitution amendments that add or replace technology, change what a security, privacy, tenancy, residency or cost rule allows, or make a large architectural change. While this lists anything, the pipeline stops before tasks (exit code 4). Apply or reject each amendment yourself, replace the list with `None.`, and re-run. The plan critic fails a plan whose Stack Constraint Check needs an amendment that isn't listed here.
+  - `## Amendments to Apply`: architecture.md and decision-log updates, and constitution wording that only records what the spec already requires. These don't stop the pipeline. Later stages and their critics read them as in force, and they're listed at the end for you to apply.
 - **Escalation.** A stage that runs out of critic iterations writes `specs/NNN-feature/<stage>-escalation.md`. Reply by creating the `-review.md` file it names. Write guidance in it and the fix agent runs next with your review as an authoritative instruction. If you already made the fix yourself, include the line `Resolution: fixed-by-human` and the fix agent is skipped. Each review is used once: it is renamed to `*-consumed-to-<N>.md`.
 - **`[MANUAL]` tasks.** These are left unchecked for you. They cover anything that needs a human or an out-of-repo action, such as approvals, live deploys or manual verification.
 

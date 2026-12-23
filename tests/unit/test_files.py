@@ -50,6 +50,41 @@ class TestConstitutionExcerpt(unittest.TestCase):
         self.assertEqual(files.constitution_excerpt(CONSTITUTION, []), CONSTITUTION)
 
 
+class TestWithAcceptedAmendments(unittest.TestCase):
+    PLAN = (
+        "## Pending Human Approvals\n\nNone.\n\n## Amendments to Apply\n\n"
+        "<!-- template note -->\n- Constitution §14.3: CloudFront also proxies /trpc/*\n\n"
+        "## Project Structure\nsrc/\n"
+    )
+
+    def _with(self, plan=None, assumptions=None):
+        with tempfile.TemporaryDirectory() as d:
+            spec_dir = Path(d)
+            if plan is not None:
+                (spec_dir / "plan.md").write_text(plan)
+            if assumptions is not None:
+                (spec_dir / "assumptions.md").write_text(assumptions)
+            return files.with_accepted_amendments("CONSTITUTION", spec_dir)
+
+    def test_accepted_amendments_apply_over_the_constitution(self):
+        """077's plan changed what §14.3 lets CloudFront serve; a later critic
+        reading only the old text would flag the implementation."""
+        text = self._with(self.PLAN)
+        self.assertTrue(text.startswith("CONSTITUTION"))
+        self.assertIn("CloudFront also proxies /trpc/*", text)
+        self.assertNotIn("template note", text)
+        self.assertNotIn("Project Structure", text)
+
+    def test_recorded_assumptions_are_not_blocking(self):
+        self.assertIn("non-blocking", self._with("## Plan\n", "- a timeout: assumed 30 s\n"))
+
+    def test_unchanged_without_amendments_or_assumptions(self):
+        self.assertEqual(
+            self._with(self.PLAN.replace("- Constitution", "None.\n- Note")), "CONSTITUTION"
+        )
+        self.assertEqual(self._with(), "CONSTITUTION")
+
+
 class TestRequireFiles(unittest.TestCase):
     def test_all_present_does_not_exit(self):
         with tempfile.TemporaryDirectory() as d:

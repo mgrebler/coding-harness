@@ -21,6 +21,7 @@ import dataclasses
 from claude_agent_sdk import AgentDefinition, ClaudeAgentOptions, HookMatcher
 
 from agent_common.docker_guard import sdk_pre_tool_use_hook
+from agent_common.files import ASSUMPTIONS_FILENAME
 
 NO_RECURSION_NOTICE = (
     "\n\nDo NOT invoke any `ch-*-auto` skill, and do NOT run "
@@ -56,7 +57,6 @@ writing ch-4-implement-critic-escalation-review.md with a fabricated human
 `Reviewed by:` line, modelled on a legitimately human-written one it had read."""
 
 
-ASSUMPTIONS_FILENAME = "assumptions.md"
 ASSUME_CHEAP_CHOICES = (
     "- When a detail is undecided and cheap to change later (a setting or environment "
     "variable's value, a threshold, limit or timeout, copy, a name, a default), pick the "

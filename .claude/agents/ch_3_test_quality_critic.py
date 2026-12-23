@@ -19,7 +19,13 @@ Exit codes:
 from pathlib import Path
 
 from agent_common.critic_reconcile import CONFIDENCE_STATUS_RULE
-from agent_common.files import CONSTITUTION_PATH, read_changed_files, read_memory, read_required
+from agent_common.files import (
+    CONSTITUTION_PATH,
+    read_changed_files,
+    read_memory,
+    read_required,
+    with_accepted_amendments,
+)
 from agent_common.git import get_changed_files
 from agent_common.ollama import run_local_critic_cli
 from agent_common.project_conventions import looks_like_test_file, resolve_test_dirs
@@ -148,6 +154,7 @@ def main():
             CONSTITUTION_PATH,
             *(spec_dir / name for name in ("spec.md", "plan.md", "tasks.md")),
         )
+        constitution = with_accepted_amendments(constitution, spec_dir)
         test_principles = read_memory("test-principles")
         omitted = "(omitted to fit the model's context budget)"
         spec = spec if reduction < 2 else omitted

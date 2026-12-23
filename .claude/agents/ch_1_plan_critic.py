@@ -27,8 +27,21 @@ from agent_common.files import (
     read_required,
 )
 from agent_common.ollama import run_local_critic_cli
+from agent_common.preflight_checks import AMENDMENT_SPLIT_RULE, unlisted_stack_amendments
 
 CRITIC_RESULT_PREFIX = "ch-1-plan-critic-result"
+
+
+def _unlisted_stack_note(plan: str) -> str:
+    unlisted = unlisted_stack_amendments(plan)
+    if not unlisted:
+        return ""
+    return (
+        "Pre-computed: the Stack Constraint Check marks these as needing an amendment while "
+        "Pending Human Approvals lists nothing, a BLOCKING Approval Classification violation: "
+        + "; ".join(unlisted)
+        + "\n"
+    )
 
 
 def build_plan_critic_prompt(
@@ -100,6 +113,11 @@ that is used in the plan (Technical Context, research.md references, contracts/)
 from both the plan's own stack table AND constitution §2, with no proposed amendment, is a
 BLOCKING violation of Constitution §2 — Stack Constraints.
 
+Approval Classification [BLOCKING]: plan.md sorts proposed governance changes into two
+sections by this rule:
+{AMENDMENT_SPLIT_RULE}
+An amendment under "Amendments to Apply" that meets the Pending definition is a violation.
+{_unlisted_stack_note(plan)}
 TDD Policy scope note: a Constitution §4-style TDD Policy is satisfied at the PLAN stage if
 plan.md acknowledges that tests precede implementation (e.g. a Constitution Check statement,
 or an explicit note that [TEST] tasks will precede [IMPL] tasks) — do NOT flag a violation

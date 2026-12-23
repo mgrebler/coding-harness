@@ -59,6 +59,7 @@ from agent_common.files import (
     read_memory,
     require_spec_files,
 )
+from agent_common.preflight_checks import AMENDMENT_SPLIT_RULE
 from agent_common.resume_state import (
     apply_escalation_review,
     find_two_gate_resume_state,
@@ -114,9 +115,9 @@ Key rules:
   framework, tool, or external service named anywhere in the plan and match each one
   against the constitution §2 stack table by exact name; anything not already listed
   there requires a proposed amendment in that section before the plan can pass.
-- List every constitution or architecture.md amendment the plan proposes under
-  "## Pending Human Approvals" (or `None.`). Never edit .specify/memory/ yourself — the
-  pipeline stops after this stage until a human applies them.
+- List every constitution or architecture.md amendment the plan proposes in one of two
+  sections. Never edit .specify/memory/ yourself.
+{AMENDMENT_SPLIT_RULE}
 - Whenever you introduce or change an additive field, endpoint, or message handler —
   whether this is the initial draft or a revision responding to critic violations —
   re-scan contracts/ and update it to reflect that change. This applies on every pass, not

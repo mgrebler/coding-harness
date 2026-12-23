@@ -1839,7 +1839,7 @@ human decides those.
 {json.dumps(failures, indent=2)}
 
 --- CONSTITUTION ---
-{ollama.agent_constitution("implement")}
+{ollama.agent_constitution("implement", Path("specs") / feature)}
 
 --- SPEC ---
 {spec}

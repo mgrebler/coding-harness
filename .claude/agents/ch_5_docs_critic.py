@@ -23,6 +23,7 @@ from agent_common.files import (
     read_changed_source_files,
     read_directory_tree,
     read_required,
+    with_accepted_amendments,
 )
 from agent_common.git import get_changed_files
 from agent_common.ollama import run_local_critic_cli
@@ -209,6 +210,7 @@ def main():
             MEMORY_DIR / "documentation-principles.md",
             *(spec_dir / name for name in ("spec.md", "plan.md", "tasks.md")),
         )
+        constitution = with_accepted_amendments(constitution, spec_dir)
 
         baseline_tree = format_directory_tree(
             read_directory_tree(spec_dir / "ch-5-docs-baseline"),

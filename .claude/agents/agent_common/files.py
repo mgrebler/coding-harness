@@ -50,6 +50,43 @@ def constitution_excerpt(constitution: str, headings: list[str]) -> str:
     return "".join(kept)
 
 
+ASSUMPTIONS_FILENAME = "assumptions.md"
+_AMENDMENTS_TO_APPLY_RE = re.compile(r"(?ms)^## Amendments to Apply\s*$(.*?)(?=^## |\Z)")
+_NOTHING_RE = re.compile(r"(?i)^[*_]*(none|no open items|nothing pending)\b")
+
+
+def amendments_to_apply(plan: str) -> str:
+    """The body of plan.md's "## Amendments to Apply" section, or "" when it
+    has nothing in it."""
+    m = _AMENDMENTS_TO_APPLY_RE.search(plan)
+    body = re.sub(r"<!--.*?-->", "", m[1], flags=re.DOTALL).strip() if m else ""
+    return "" if _NOTHING_RE.match(body) else body
+
+
+def with_accepted_amendments(constitution: str, spec_dir: Path) -> str:
+    """The constitution as stages after the plan judge by: the plan's
+    amendments to apply are in force though a human applies them to
+    .specify/memory/ only at the end, and the feature's recorded assumptions are
+    for that human to confirm, not for a critic to block on."""
+    amendments = amendments_to_apply(read_optional(spec_dir / "plan.md", ""))
+    notes = []
+    if amendments:
+        notes.append(
+            f"These amendments from {spec_dir / 'plan.md'} are accepted for this feature; a "
+            "human applies them to .specify/memory/ at the end. Where they differ from the "
+            f"text above, they apply.\n{amendments}"
+        )
+    if (spec_dir / ASSUMPTIONS_FILENAME).exists():
+        notes.append(
+            f"Choices recorded in {spec_dir / ASSUMPTIONS_FILENAME} are for a human to "
+            "confirm at the end: disagreeing with one is a non-blocking concern, not a "
+            "BLOCKING violation, unless it breaks a rule above."
+        )
+    if not notes:
+        return constitution
+    return constitution + "\n\n## Accepted for this feature\n\n" + "\n\n".join(notes) + "\n"
+
+
 def read_memory(name: str) -> str:
     """An optional .specify/memory/<name>.md document, or a placeholder saying
     it wasn't found."""
