@@ -1,6 +1,7 @@
 """Unit tests for ch_plan_to_implement_auto.py's _check_stage_result stage-result
 handling — the pass/fail/usage-limit-pause branching used after each stage subprocess."""
 
+import os
 import sys
 import tempfile
 import unittest
@@ -167,6 +168,31 @@ class TestRunStage(unittest.TestCase):
 
     def test_validate_names_its_own_escalation_file(self):
         self.assertEqual(ptia.STAGES[5].escalation, "ch-6-validate-escalation.md")
+
+
+class TestRun(unittest.TestCase):
+    def test_lists_the_decisions_to_confirm_when_complete(self):
+        with tempfile.TemporaryDirectory() as d:
+            spec_dir = Path(d) / "specs" / "012-foo"
+            spec_dir.mkdir(parents=True)
+            (spec_dir / "spec.md").write_text("spec")
+            (spec_dir / "assumptions.md").write_text("- page size (tasks): assumed 20\n")
+            cwd = Path.cwd()
+            os.chdir(d)
+            try:
+                with (
+                    patch.object(ptia, "get_current_branch", return_value="012-foo"),
+                    patch.object(ptia, "check_providers"),
+                    patch.object(ptia, "setup_log_file"),
+                    patch.object(ptia, "_run_stage"),
+                    patch.object(ptia, "log") as log,
+                ):
+                    ptia.run("012-foo")
+            finally:
+                os.chdir(cwd)
+        logged = "\n".join(str(c.args[0]) for c in log.call_args_list)
+        self.assertIn("Decisions to confirm", logged)
+        self.assertIn("page size (tasks): assumed 20", logged)
 
 
 if __name__ == "__main__":

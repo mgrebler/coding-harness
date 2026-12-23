@@ -741,6 +741,13 @@ class TestPrDescription(_ProjectCase):
         self.assertEqual(again, body)
         describe.assert_not_called()
 
+    def test_lists_the_decisions_to_confirm(self):
+        """Assumed values and amendments to apply are reviewed at the end, in the PR."""
+        (self.spec_dir / "assumptions.md").write_text("- retry limit (implement): assumed 3\n")
+        body, _ = self._body(_describe)
+        self.assertIn("## Decisions to confirm", body)
+        self.assertIn("- retry limit (implement): assumed 3", body)
+
     def test_agent_failure_falls_back_to_a_regenerable_stub(self):
         async def broken(instructions, run_dir):
             raise RuntimeError("boom")

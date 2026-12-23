@@ -103,7 +103,13 @@ from agent_common.driving_agent import (
     FIX_AGENT_GIT_AND_EXTERNAL_SYSTEM_GUARDRAILS,
     HUMAN_REVIEW_ATTESTATION_GUARDRAIL,
 )
-from agent_common.files import read_file, read_optional, require_spec_files, write_file
+from agent_common.files import (
+    decisions_to_confirm,
+    read_file,
+    read_optional,
+    require_spec_files,
+    write_file,
+)
 from agent_common.followup import FOLLOWUP_FILENAME
 from agent_common.git import branch_changes
 from agent_common.github_deployment_url import SUPERSEDED_EXIT_CODE
@@ -452,6 +458,8 @@ async def pr_body(feature: str, spec_dir: Path, spec: str, run_dir: Path) -> str
         f"Feature `{feature}` — see `specs/{feature}/spec.md`. (The description could not "
         "be generated; the next ch-6-validate-auto run retries.)"
     )
+    if decisions := decisions_to_confirm(spec_dir):
+        description += f"\n\n{decisions}"
     return (
         f"{description}\n\n---\n"
         "_Draft opened by ch-6-validate-auto for a preview deploy; the validation report for "

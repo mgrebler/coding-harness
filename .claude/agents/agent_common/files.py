@@ -87,6 +87,27 @@ def with_accepted_amendments(constitution: str, spec_dir: Path) -> str:
     return constitution + "\n\n## Accepted for this feature\n\n" + "\n\n".join(notes) + "\n"
 
 
+def decisions_to_confirm(spec_dir: Path) -> str:
+    """A "## Decisions to confirm" section for the end of the pipeline: what
+    the stages assumed (assumptions.md) and the plan's amendments a human still
+    has to apply, or "" when there is neither."""
+    assumed = [
+        line.rstrip()
+        for line in read_optional(spec_dir / ASSUMPTIONS_FILENAME, "").splitlines()
+        if line.lstrip().startswith(("- ", "* "))
+    ]
+    amendments = amendments_to_apply(read_optional(spec_dir / "plan.md", ""))
+    parts = []
+    if assumed:
+        parts.append(
+            f"Assumed by the pipeline (change any in place; {spec_dir / ASSUMPTIONS_FILENAME}):\n"
+            + "\n".join(assumed)
+        )
+    if amendments:
+        parts.append(f"To apply to .specify/memory/ after review (plan.md):\n{amendments}")
+    return "## Decisions to confirm\n\n" + "\n\n".join(parts) + "\n" if parts else ""
+
+
 def read_memory(name: str) -> str:
     """An optional .specify/memory/<name>.md document, or a placeholder saying
     it wasn't found."""

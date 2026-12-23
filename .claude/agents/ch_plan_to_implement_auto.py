@@ -59,6 +59,7 @@ from agent_common.console import (
     setup_log_file,
     stream_subprocess,
 )
+from agent_common.files import decisions_to_confirm
 from agent_common.git import get_feature_from_branch
 from agent_common.ollama import check_providers, is_stage_enabled
 from agent_common.resume_state import (
@@ -242,6 +243,8 @@ def run(feature: str):
         _run_stage(spec_dir, feature, stage)
 
     log("Pipeline complete. All stages passed.")
+    for line in decisions_to_confirm(spec_dir).splitlines():
+        log(line)
 
 
 if __name__ == "__main__":

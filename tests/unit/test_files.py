@@ -85,6 +85,25 @@ class TestWithAcceptedAmendments(unittest.TestCase):
         self.assertEqual(self._with(), "CONSTITUTION")
 
 
+class TestDecisionsToConfirm(unittest.TestCase):
+    def test_lists_assumptions_and_amendments_to_apply(self):
+        with tempfile.TemporaryDirectory() as d:
+            spec_dir = Path(d)
+            (spec_dir / "plan.md").write_text(TestWithAcceptedAmendments.PLAN)
+            (spec_dir / "assumptions.md").write_text(
+                "# Assumptions\n- timeout (plan): assumed 30 s\n"
+            )
+            text = files.decisions_to_confirm(spec_dir)
+        self.assertTrue(text.startswith("## Decisions to confirm"))
+        self.assertIn("- timeout (plan): assumed 30 s", text)
+        self.assertNotIn("# Assumptions", text)
+        self.assertIn("CloudFront also proxies /trpc/*", text)
+
+    def test_nothing_to_confirm(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(files.decisions_to_confirm(Path(d)), "")
+
+
 class TestRequireFiles(unittest.TestCase):
     def test_all_present_does_not_exit(self):
         with tempfile.TemporaryDirectory() as d:
