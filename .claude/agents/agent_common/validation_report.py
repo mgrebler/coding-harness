@@ -26,6 +26,11 @@ CARRIED_FROM = "carried_from"
 # Acceptance scenarios whose PASS shows a success criterion or quickstart
 # section, so it needs no run of its own.
 COVERED_BY = "covered_by"
+# A BLOCKED scenario no browser session could ever check (a native device, a
+# real mailbox, a real third-party first sign-in). It goes on the report's
+# manual-check list instead of escalating: 22 of sprognoggin's 23 ch-6 runs
+# over 077-104 escalated, most on entries like these.
+MANUAL = "manual"
 
 COMMENT_MARKER_PREFIX = "<!-- ch-6-validate sha="
 
@@ -222,6 +227,8 @@ def entry_problems(
         return [f"{sid}: only quickstart (QS-*) scenarios may be {NOT_APPLICABLE}"]
     if verdict in (NOT_APPLICABLE, BLOCKED) and not str(entry.get("reason", "")).strip():
         return [f"{sid}: a {verdict} verdict needs a non-empty reason"]
+    if problem := _manual_problem(entry, sid):
+        return [problem]
     if not str(entry.get("observed", "")).strip() and verdict in (PASS, FAIL):
         return [f"{sid}: a {verdict} verdict needs a non-empty 'observed' description"]
     if COVERED_BY in entry:
@@ -233,6 +240,16 @@ def entry_problems(
     elif verdict in (PASS, FAIL) and (problem := _recording_problem(sid, entry, run_dir)):
         problems.append(problem)
     return problems + _evidence_problems(sid, entry)
+
+
+def _manual_problem(entry: dict, sid: str) -> str | None:
+    if MANUAL not in entry:
+        return None
+    if entry[MANUAL] is not True:
+        return f"{sid}: '{MANUAL}' must be true when present"
+    if entry.get("verdict") != BLOCKED:
+        return f"{sid}: only a BLOCKED verdict can be '{MANUAL}'"
+    return None
 
 
 def _covered_problems(entry: dict, scenario: Scenario, passed: set[str]) -> list[str]:
@@ -259,11 +276,22 @@ def probe_transcripts(entry: dict, run_dir: Path) -> list[Path]:
 
 
 def needs_attention(report: dict) -> list[dict]:
-    return [e for e in report["scenarios"] if e.get("verdict") in NEEDS_ATTENTION]
+    return [
+        e for e in report["scenarios"] if e.get("verdict") in NEEDS_ATTENTION and not is_manual(e)
+    ]
 
 
 def blocked(report: dict) -> list[dict]:
-    return [e for e in report["scenarios"] if e.get("verdict") == BLOCKED]
+    """BLOCKED entries that might still be settled, so not manual checks."""
+    return [e for e in report["scenarios"] if e.get("verdict") == BLOCKED and not is_manual(e)]
+
+
+def is_manual(entry: dict) -> bool:
+    return entry.get("verdict") == BLOCKED and entry.get(MANUAL) is True
+
+
+def manual_checks(report: dict) -> list[dict]:
+    return [e for e in report["scenarios"] if is_manual(e)]
 
 
 def comment_marker(sha: str) -> str:
@@ -275,15 +303,29 @@ def render_markdown(
 ) -> str:
     entries = {e["id"]: e for e in report["scenarios"]}
     counts = {v: sum(1 for e in entries.values() if e["verdict"] == v) for v in VERDICTS}
-    summary = ", ".join(f"{n} {v}" for v, n in counts.items() if n)
-    rows = []
+    manual = sum(1 for e in entries.values() if is_manual(e))
+    summary = ", ".join(
+        f"{n} {v}" + (f" ({manual} manual)" if v == BLOCKED and manual else "")
+        for v, n in counts.items()
+        if n
+    )
+    rows, manual_list = [], []
     for scenario in scenarios:
         entry = entries[scenario.id]
         detail = entry.get("reason") or entry.get("observed", "")
+        verdict = entry["verdict"] + (" (manual)" if is_manual(entry) else "")
         rows.append(
-            f"| {scenario.id} | {entry['verdict']} | {_cell(scenario.text)} | {_cell(detail)} "
+            f"| {scenario.id} | {verdict} | {_cell(scenario.text)} | {_cell(detail)} "
             f"| {_evidence_cell(entry, run_dir)} |"
         )
+        if is_manual(entry):
+            manual_list.append(f"- **{scenario.id}** {_cell(scenario.text)}: {_cell(detail)}\n")
+    manual_section = (
+        "### Manual checks\n\nNo browser session can check these, so they need a person "
+        "(on a device, in a real mailbox):\n\n" + "".join(manual_list) + "\n"
+        if manual_list
+        else ""
+    )
     setup = "".join(
         f"- `{run_dir / step['recording']}`: {_cell(step['created'])}\n"
         for step in report.get("setup", [])
@@ -297,6 +339,7 @@ def render_markdown(
         f"{setup}"
         "| Scenario | Verdict | Expected | Observed / reason | Recording or probe |\n"
         "|---|---|---|---|---|\n" + "\n".join(rows) + "\n\n"
+        f"{manual_section}"
         f"Recordings and traces are local to the machine that ran the stage, under "
         f"`{run_dir}/`. Review them before marking this PR ready for review.\n"
     )

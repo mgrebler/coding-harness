@@ -233,7 +233,7 @@ The pipeline stops for you in three situations:
 | `/ch-3-test-auto` | `/ch-3-test` | test critic → test-quality-review |
 | `/ch-4-implement-auto` | `/speckit-implement` | implement critic → implement-quality-review |
 | `/ch-5-docs-auto` | (none — docs has no plain-generation counterpart) | docs critic |
-| `/ch-6-validate-auto` | (none — opt-in; drives a recorded browser on the deployed preview) | deterministic report check; FAIL/BLOCKED escalates |
+| `/ch-6-validate-auto` | (none — opt-in; drives a recorded browser on the deployed preview) | deterministic report check; FAIL/BLOCKED escalates, manual checks are listed |
 | `/ch-plan-to-implement-auto` | all of the above | all of the above, chained |
 
 The plain `/speckit-specify`, `/speckit-plan`, `/speckit-tasks`, `/speckit-implement`, and `/ch-3-test` commands generate a single artifact with **no critic loop** — use them only if you want to hand-edit before any automated critique runs, not as the default path. `/speckit-specify` also skips the `docs/`-grounding step `/ch-specify` adds.
@@ -692,7 +692,8 @@ For the commit at HEAD, `ch_6_validate_auto.py`:
    file every launch starts from (a hook refuses the close until it has), so an app that renews
    or rotates its session cookie or refresh token keeps a working session across launches. It
    writes one verdict per scenario: `PASS`, `FAIL`, `BLOCKED` (with a
-   reason), or — for quickstart sections that only make sense in a local checkout —
+   reason, and `"manual": true` when no browser session could ever check it: a native device or
+   app, a real mailbox, a real Apple/Google/email first sign-in, a physical action), or — for quickstart sections that only make sense in a local checkout —
    `NOT_APPLICABLE` (with a reason). It has no Bash and can only read and write inside the run
    directory. The browser server is held to the same limits: its code-running tool
    (`browser_run_code_unsafe`) is denied, it starts in the run directory with `--ignore-roots`
@@ -706,10 +707,12 @@ For the commit at HEAD, `ch_6_validate_auto.py`:
    own `<id>.webm`, or the shared video its `recording` field names), and a recording and
    description for every setup step. An incomplete report gets one retry; still incomplete escalates.
 7. If the project sets `probe_commands` and scenarios are BLOCKED, runs the operator phase (see
-   § Probe commands) to settle the ones a browser can't see.
+   § Probe commands) to settle the ones a browser can't see. Manual checks are left out.
 8. Posts the report as a PR comment (once per commit). With `fix_rounds` set, FAIL verdicts first
    go to the fix loop (see § Fix loop). Any FAIL/BLOCKED left writes
-   `specs/NNN-feature/ch-6-validate-escalation.md` and exits non-zero.
+   `specs/NNN-feature/ch-6-validate-escalation.md` and exits non-zero. Manual checks don't count:
+   the report lists them under "Manual checks" for a person to do, a run with only those left
+   completes, and later commits carry them forward like PASSes.
 
 The stage never merges and never marks the PR ready for review. It commits nothing after
 choosing the commit to validate (see § Fixtures for the one commit it makes before, and § Fix

@@ -697,6 +697,14 @@ class TestMergeOperatorVerdicts(unittest.TestCase):
         self.assertEqual(merged["scenarios"][0], before["scenarios"][0])
         self.assertEqual(merged["scenarios"][1]["reason"], "no probe shows it")
 
+    def test_a_manual_check_is_left_as_it_was(self):
+        scenarios = [va.vr.Scenario("US1-AS1", "a")]
+        manual = {"id": "US1-AS1", "verdict": "BLOCKED", "reason": "device", "manual": True}
+        after = {"scenarios": [{"id": "US1-AS1", "verdict": "BLOCKED", "reason": "still"}]}
+        with tempfile.TemporaryDirectory() as d, patch.object(va, "log"):
+            merged = va.merge_operator_verdicts({"scenarios": [manual]}, after, scenarios, Path(d))
+        self.assertEqual(merged["scenarios"], [manual])
+
 
 class TestRunProbe(unittest.TestCase):
     def test_args_are_quoted_and_the_transcript_is_numbered(self):
@@ -1216,6 +1224,8 @@ class TestScenarioGroups(_RunCase):
             for sid in _ids(task):
                 verdict = (verdicts or {}).get(sid, "PASS")
                 entry = {"id": sid, "verdict": verdict, "observed": "ok"}
+                if verdict == "MANUAL":
+                    entry = {"id": sid, "verdict": "BLOCKED", "reason": "device", "manual": True}
                 if sid == "SC-001":
                     entry["covered_by"] = ["US1-AS1"]
                 else:
@@ -1261,6 +1271,25 @@ class TestScenarioGroups(_RunCase):
         shutil.rmtree(self.spec_dir / "validation" / fixed[:12])
         self.assertIsNone(self._run(agent, git=git, full=True)[0])
         self.assertEqual(len(calls), 3)
+
+    def test_manual_checks_alone_complete_the_stage_and_are_carried_forward(self):
+        agent, _ = self._agent({"US2-AS1": "MANUAL", "US1-AS1": "FAIL"})
+        self.assertEqual(self._run(agent)[0], 1)
+        fixed = "d" * 40
+
+        def git(*args):
+            if args == ("rev-parse", "HEAD"):
+                return fixed
+            if args[0] == "rev-list":
+                return SHA
+            return "" if args[0] == "diff" else FEATURE
+
+        agent, calls = self._agent()
+        self.assertIsNone(self._run(agent, git=git)[0])
+        self.assertEqual([_ids(t) for t, _ in calls], [["US1-AS1"], ["SC-001"]])
+        report = json.loads((self.spec_dir / "validation" / fixed[:12] / "report.json").read_text())
+        manual = next(e for e in report["scenarios"] if e["id"] == "US2-AS1")
+        self.assertEqual((manual["manual"], manual["carried_from"]), (True, SHA[:12]))
 
 
 class TestMemberSwitching(unittest.TestCase):

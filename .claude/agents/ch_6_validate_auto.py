@@ -1015,7 +1015,11 @@ Verdicts:
 - FAIL: you observed behaviour that contradicts the expected outcome.
 - BLOCKED: you could not exercise it (missing data, an error page unrelated to the scenario,
   behaviour that isn't observable in a browser, a step that needs access you don't have).
-  Give the reason.
+  Give the reason. Add "manual": true only when no browser session could ever check it,
+  however the preview were set up: it needs a native device or app, a real mailbox, a real
+  Apple/Google/email first sign-in, or a physical action. It then goes on a list for a
+  person to check instead of failing the run. Missing data, a step that needs operator or
+  staff access, and errors on the page are never manual.
 - NOT_APPLICABLE: QS-* scenarios only, for quickstart sections that only make sense in a
   local checkout (installing dependencies, running migrations, starting a dev server). Give
   the reason. Never use it for a section a user could follow on the deployed app.
@@ -1026,7 +1030,7 @@ Verdicts:
  "scenarios": [{{"id": "<id>", "verdict": "PASS|FAIL|BLOCKED|NOT_APPLICABLE",
   "recording": "<file name of the video this scenario is a chapter of>",
   "steps": ["<what you did>", ...], "observed": "<what you saw>",
-  "reason": "<required for BLOCKED/NOT_APPLICABLE>",
+  "reason": "<required for BLOCKED/NOT_APPLICABLE>", "manual": true (only as above),
   "evidence": ["<absolute path of each screenshot or action transcript>", ...]}}]}}
 Leave "setup" empty if you created no data.
 
@@ -1166,10 +1170,11 @@ def group_problems(
 
 
 def carried_entries(spec_dir: Path, sha: str, scenarios: list[vr.Scenario]) -> list[dict]:
-    """The PASS and NOT_APPLICABLE verdicts of the closest earlier commit of
-    this branch that has a report, unless spec.md or quickstart.md changed
-    since: a fix commit re-validates only what didn't pass, instead of all of
-    078's 49 scenarios. covered_by entries are left to be judged again."""
+    """The PASS and NOT_APPLICABLE verdicts and manual checks of the closest
+    earlier commit of this branch that has a report, unless spec.md or
+    quickstart.md changed since: a fix commit re-validates only what didn't
+    pass, instead of all of 078's 49 scenarios. covered_by entries are left to
+    be judged again."""
     ids = {s.id for s in scenarios}
     for previous in _git("rev-list", "--max-count=100", "--skip=1", sha).splitlines():
         report, _ = vr.load_report(spec_dir / "validation" / previous[:12] / "report.json")
@@ -1184,7 +1189,7 @@ def carried_entries(spec_dir: Path, sha: str, scenarios: list[vr.Scenario]) -> l
             for e in report["scenarios"]
             if isinstance(e, dict)
             and e.get("id") in ids
-            and e.get("verdict") in (vr.PASS, vr.NOT_APPLICABLE)
+            and (e.get("verdict") in (vr.PASS, vr.NOT_APPLICABLE) or vr.is_manual(e))
             and not e.get(vr.COVERED_BY)
         ]
         log(f"Carrying {len(carried)} verdict(s) forward from {previous[:12]}.")
@@ -1506,6 +1511,7 @@ def merge_operator_verdicts(
         candidate = rewritten.get(entry["id"])
         if (
             entry["verdict"] == vr.BLOCKED
+            and not vr.is_manual(entry)
             and candidate is not None
             and candidate.get("verdict") in (vr.PASS, vr.FAIL, vr.BLOCKED)
             and (candidate["verdict"] == vr.BLOCKED or candidate.get("method") == vr.PROBE_METHOD)
@@ -1884,9 +1890,11 @@ async def validate_head(config: dict, spec_dir: Path, feature: str, branch: str,
     if vr.needs_attention(report):
         return Failed(sha, pr, report, run_dir, base_url)
     write_complete_marker(spec_dir, sha)
+    manual = vr.manual_checks(report)
     log(
-        f"All scenarios validated. Review the recordings in {run_dir}/, then mark "
-        f"{pr['url']} ready for review."
+        "All scenarios validated"
+        + (f", except {len(manual)} manual check(s) listed in the report" if manual else "")
+        + f". Review the recordings in {run_dir}/, then mark {pr['url']} ready for review."
     )
     return None
 

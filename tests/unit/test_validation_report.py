@@ -306,5 +306,47 @@ class TestRenderMarkdown(unittest.TestCase):
         self.assertEqual(vr.needs_attention(report), [report["scenarios"][0]])
 
 
+MANUAL_ENTRY = {
+    "id": "US1-AS2",
+    "verdict": "BLOCKED",
+    "reason": "needs a native device",
+    "manual": True,
+}
+PLAIN_BLOCKED = {"id": "US1-AS3", "verdict": "BLOCKED", "reason": "not seeded"}
+
+
+class TestManualChecks(unittest.TestCase):
+    def test_manual_blocked_entries_need_no_attention_and_skip_the_operator(self):
+        report = {"scenarios": [MANUAL_ENTRY, PLAIN_BLOCKED]}
+        self.assertEqual(vr.needs_attention(report), [PLAIN_BLOCKED])
+        self.assertEqual(vr.blocked(report), [PLAIN_BLOCKED])
+        self.assertEqual(vr.manual_checks(report), [MANUAL_ENTRY])
+
+    def test_only_a_blocked_entry_can_be_manual(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "US1-AS2.webm").write_bytes(b"x")
+            for entry, problem in (
+                ({**MANUAL_ENTRY, "verdict": "PASS", "observed": "ok"}, "only a BLOCKED"),
+                ({**MANUAL_ENTRY, "manual": "yes"}, "must be true"),
+            ):
+                with self.subTest(entry=entry):
+                    problems = vr.entry_problems(entry, vr.Scenario("US1-AS2", "x"), Path(d))
+                    self.assertTrue(any(problem in p for p in problems), problems)
+            self.assertEqual(
+                vr.entry_problems(MANUAL_ENTRY, vr.Scenario("US1-AS2", "x"), Path(d)), []
+            )
+
+    def test_the_report_lists_manual_checks(self):
+        with tempfile.TemporaryDirectory() as d:
+            scenarios = [vr.Scenario("US1-AS2", "Push opens the item")]
+            md = vr.render_markdown(
+                {"scenarios": [MANUAL_ENTRY]}, scenarios, "a" * 40, "https://p.example", Path(d)
+            )
+        self.assertIn("1 BLOCKED (1 manual)", md)
+        self.assertIn("| US1-AS2 | BLOCKED (manual) |", md)
+        self.assertIn("### Manual checks", md)
+        self.assertIn("- **US1-AS2** Push opens the item: needs a native device", md)
+
+
 if __name__ == "__main__":
     unittest.main()
