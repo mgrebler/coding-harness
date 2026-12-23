@@ -135,7 +135,9 @@ Key rules:
   that pin the old behaviour. For each affected test file, add a [TEST] task in the phase
   that makes the change, before its [IMPL] task: "Update <file>: <which cases, and what they
   must now assert>". The implement stage may not change a test case, so a test missed here
-  stops the pipeline at implementation
+  costs it an extra update pass or a stop. Grep the code behind the validation commands in
+  .specify/pipeline.json (sign-in checks, seeds) too, and give any of it that pins the old
+  behaviour an [IMPL] task: 093's removed account menu broke the sign-in check
 - Organise tasks by phase: Setup → Foundational → one phase per user story (in spec priority order) → Polish
 - Every task must follow the checklist format: - [ ] T### [tags] Description — file/path
 - Tag tasks by this grammar:
