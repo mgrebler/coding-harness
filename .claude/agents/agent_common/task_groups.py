@@ -19,26 +19,53 @@ GROUP_SIZE = 10
 MAX_ATTEMPTS = 2
 CODE_NOTES_FILENAME = "code-notes.md"
 _PHASE_RE = re.compile(r"^##\s")
+_TASK_ID_RE = re.compile(r"\bT\d{3,}\b")
+_DEPENDS_ON_RE = re.compile(r"(?i)\bdepends on\s+(T\d+(?:\s*(?:,|and|&)\s*T\d+)*)")
+
+
+def _task_id(line: str) -> str | None:
+    match = _TASK_ID_RE.search(line)
+    return match[0] if match else None
+
+
+def _dependencies(line: str) -> set[str]:
+    match = _DEPENDS_ON_RE.search(line)
+    return set(_TASK_ID_RE.findall(match[1])) if match else set()
 
 
 def next_group(tasks: str, pending: list[str]) -> list[str]:
-    """The first pending task and the pending tasks after it in the same phase,
-    at most GROUP_SIZE of them."""
+    """The first ready pending task and the ready pending tasks after it in the
+    same phase, at most GROUP_SIZE of them. A task is ready when none of the
+    tasks its "depends on" clause names is still pending, unless that task is
+    earlier in the same group: in file order alone, 088 sent T009 twice to an
+    agent that rightly refused it, since its dependency T019 sat two phases
+    later. With no ready task (a cycle, a mistyped id), file order is kept."""
     wanted = set(pending)
-    group: list[str] = []
-    phase = group_phase = None
-    for line in tasks.splitlines():
-        if _PHASE_RE.match(line):
-            phase = line
-        elif line in wanted:
+    waiting_on = {_task_id(line) for line in pending} - {None}
+    lines = [(line, _PHASE_RE.match(line) is not None) for line in tasks.splitlines()]
+    for respect_dependencies in (True, False):
+        group: list[str] = []
+        grouped: set[str] = set()
+        phase = group_phase = None
+        for line, is_phase in lines:
+            if is_phase:
+                phase = line
+                continue
+            if line not in wanted:
+                continue
+            if respect_dependencies and _dependencies(line) & (waiting_on - grouped):
+                continue
             if not group:
                 group_phase = phase
             elif phase != group_phase:
                 break
             group.append(line)
+            grouped.add(_task_id(line))
             if len(group) == GROUP_SIZE:
                 break
-    return group
+        if group:
+            return group
+    return []
 
 
 def group_brief(feature: str, group: list[str], spec_dir: Path) -> str:

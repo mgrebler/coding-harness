@@ -35,6 +35,39 @@ class TestNextGroup(unittest.TestCase):
         self.assertEqual(len(group), task_groups.GROUP_SIZE)
         self.assertIn("T001", group[0])
 
+    def test_a_task_waits_for_a_pending_dependency_in_a_later_phase(self):
+        # 088: T009 depends on T019, which tasks.md placed two phases later.
+        tasks = (
+            "## Phase 3: User Story 1\n"
+            "- [ ] T009 [IMPL] [US1] Update usePushRegistration.ts (depends on T019)\n"
+            "- [ ] T010 [IMPL] [US1] Add the banner (depends on T008)\n"
+            "## Phase 7: User Story 5\n"
+            "- [ ] T019 [IMPL] [US5] Add @capacitor/local-notifications\n"
+        )
+        pending = unchecked_task_lines(tasks)
+        self.assertEqual(
+            [line.split()[3] for line in task_groups.next_group(tasks, pending)], ["T010"]
+        )
+        after_t010 = tasks.replace("- [ ] T010", "- [x] T010")
+        self.assertEqual(
+            [line.split()[3] for line in task_groups.next_group(after_t010, pending[::2])],
+            ["T019"],
+        )
+
+    def test_a_dependency_earlier_in_the_same_group_is_ready(self):
+        tasks = (
+            "## Phase 2\n"
+            "- [ ] T074 [IMPL] add the enum\n"
+            "- [ ] T075 [IMPL] widen the router. Depends on T074, T003. — `router.ts`\n"
+        )
+        group = task_groups.next_group(tasks, unchecked_task_lines(tasks))
+        self.assertEqual([line.split()[3] for line in group], ["T074", "T075"])
+
+    def test_with_no_ready_task_file_order_is_kept(self):
+        tasks = "## Phase 2\n- [ ] T001 [IMPL] a (depends on T002)\n- [ ] T002 [IMPL] b (depends on T001)\n"
+        group = task_groups.next_group(tasks, unchecked_task_lines(tasks))
+        self.assertEqual([line.split()[3] for line in group], ["T001", "T002"])
+
 
 class TestRunInGroups(unittest.IsolatedAsyncioTestCase):
     async def _run(self, tasks, agent):
