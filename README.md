@@ -695,8 +695,11 @@ For the commit at HEAD, `ch_6_validate_auto.py`:
    after stopping the video, so recordings don't sit on a still page while it writes. A
    success criterion or quickstart section that acceptance scenarios already passed can cite them
    (`covered_by`) instead of being run again. Before each `browser_close` it must save the browser's session back to the
-   file every launch starts from (a hook refuses the close until it has), so an app that renews
-   or rotates its session cookie or refresh token keeps a working session across launches. It
+   file every launch starts from (a hook refuses the close until it has, and refuses once to let
+   the agent finish with browsing unsaved), so an app that renews or rotates its session cookie
+   or refresh token keeps a working session across launches. If a session still ends unsaved,
+   for example out of turns, the harness re-runs `auth_command` and `seed_command` before the
+   next one. It
    writes one verdict per scenario: `PASS`, `FAIL`, `BLOCKED` (with a
    reason, and `"manual": true` when no browser session could ever check it: a native device or
    app, a real mailbox, a real Apple/Google/email first sign-in, a physical action), or — for quickstart sections that only make sense in a local checkout —

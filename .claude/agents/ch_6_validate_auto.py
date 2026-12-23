@@ -584,7 +584,9 @@ def _text_result(text: str, is_error: bool = False) -> dict:
     return {"content": [{"type": "text", "text": text}], "is_error": is_error}
 
 
-def session_server(config: dict, env: dict, base_url: str, run_dir: Path) -> dict | None:
+def session_server(
+    config: dict, env: dict, base_url: str, run_dir: Path, current: dict | None = None
+) -> dict | None:
     """The session tools, or None when the run needs neither: sign_in_again for
     a disposable_account run, where a scenario that signs out leaves the rest
     with no session (077's sign-out scenarios were BLOCKED by the never-log-out
@@ -593,7 +595,7 @@ def session_server(config: dict, env: dict, base_url: str, run_dir: Path) -> dic
     (40-58 s per switch) and lost the Owner's session doing it."""
     storage_state = (run_dir / STORAGE_STATE_FILENAME).resolve()
     names = members(run_dir)
-    current = {"member": PRIMARY_MEMBER}
+    current = current if current is not None else {"member": PRIMARY_MEMBER}
     tools = []
 
     if config.get("disposable_account"):
@@ -662,7 +664,7 @@ def _session_save_refusal(
     return None
 
 
-def _session_save_gate(run_dir: Path):
+def _session_save_gate(run_dir: Path, state: dict | None = None):
     """Refuse browser_close and switch_member until the session is saved back to
     the file the next launch starts from. An app that rotates its session
     cookie or refresh token on use invalidates the starting copy on the first
@@ -671,9 +673,11 @@ def _session_save_gate(run_dir: Path):
     switch: 094's agent saved, kept browsing, closed, and the next launch
     presented a refresh token rotated out after the save. After sign_in_again
     or switch_member replaces that file, the browser must close without saving
-    over it."""
+    over it. `state["unsaved"]` says whether the browser has acted since the
+    last save, close or replacement."""
     storage_state = (run_dir / STORAGE_STATE_FILENAME).resolve()
-    state = {"saved": False, "replaced": False}
+    state = state if state is not None else {}
+    state.update(saved=False, replaced=False, unsaved=False)
     save_first = (
         f"Save the session first: `browser_storage_state` with filename "
         f"`{STORAGE_STATE_FILENAME}`, as the last browser action before this one. The app may "
@@ -698,16 +702,36 @@ def _session_save_gate(run_dir: Path):
         if reason:
             return deny(reason)
         if tool_name in (SIGN_IN_TOOL, SWITCH_MEMBER_TOOL):
-            state.update(saved=True, replaced=True)
+            state.update(saved=True, replaced=True, unsaved=False)
         elif tool_name == SAVE_SESSION_TOOL:
-            state["saved"] = True
+            state.update(saved=True, unsaved=False)
         elif tool_name == CLOSE_BROWSER_TOOL:
-            state.update(saved=False, replaced=False)
+            state.update(saved=False, replaced=False, unsaved=False)
         # Once the launch file is replaced a save is refused, so clearing `saved`
         # would leave the browser unable to close.
         elif tool_name.startswith(BROWSER_TOOL_PREFIX) and not state["replaced"]:
-            state["saved"] = False
+            state.update(saved=False, unsaved=True)
         return {}
+
+    return hook
+
+
+def _unsaved_session_stop_hook(state: dict):
+    """Refuse the agent's final answer once while the browser has acted since its
+    last save: the save gate only sees browser_close, and 094's and 100's
+    sessions ended without one, so the next session launched from a superseded
+    refresh cookie and was refused."""
+
+    async def hook(input_data: dict, tool_use_id, context) -> dict:
+        if not state.get("unsaved") or input_data.get("stop_hook_active"):
+            return {}
+        return {
+            "decision": "block",
+            "reason": f"Before you finish: save the session with `browser_storage_state` "
+            f"(filename `{STORAGE_STATE_FILENAME}`), then `browser_close`. The app may have "
+            "renewed its session since your last save, and the next session starts from "
+            "that file.",
+        }
 
     return hook
 
@@ -1050,8 +1074,14 @@ Leave "setup" empty if you created no data.
 
 
 async def run_validation_agent(
-    instructions: str, task: str, config: dict, servers: dict, run_dir: Path
+    instructions: str,
+    task: str,
+    config: dict,
+    servers: dict,
+    run_dir: Path,
+    session_state: dict | None = None,
 ) -> None:
+    session_state = session_state if session_state is not None else {}
     options = ClaudeAgentOptions(
         system_prompt=_system_prompt_file(run_dir, "agent-prompt.md", instructions),
         tools=["Read", "Write"],
@@ -1074,9 +1104,10 @@ async def run_validation_agent(
                     matcher="|".join(
                         (f"{BROWSER_TOOL_PREFIX}.*", SIGN_IN_TOOL, SWITCH_MEMBER_TOOL)
                     ),
-                    hooks=[_session_save_gate(run_dir)],
+                    hooks=[_session_save_gate(run_dir, session_state)],
                 ),
-            ]
+            ],
+            "Stop": [HookMatcher(hooks=[_unsaved_session_stop_hook(session_state)])],
         },
     )
     await stream_query(query(prompt=task, options=options))
@@ -1226,7 +1257,8 @@ async def produce_report(
     seeded = seed(config, env, base_url)
     command_env = {**env, "VALIDATION_BASE_URL": base_url}
     servers = {"playwright": mcp_server(config, base_url, storage_state, run_dir)}
-    if session := session_server(config, env, base_url, run_dir):
+    current = {"member": PRIMARY_MEMBER}
+    if session := session_server(config, env, base_url, run_dir, current):
         servers["session"] = session
     if actions := config.get("action_commands"):
         servers["actions"] = command_server("action_commands", actions, command_env, run_dir)
@@ -1247,11 +1279,21 @@ async def produce_report(
             actions,
         )
 
+    async def restart_session() -> None:
+        nonlocal seeded
+        log(
+            "The browser agent ended without saving its session, so the next launch could "
+            "present a superseded credential: signing in and seeding again."
+        )
+        login(config, env, base_url, run_dir)
+        seeded = seed(config, env, base_url)
+        current["member"] = PRIMARY_MEMBER
+
     pending = [s for s in scenarios if group_problems(report, [s], run_dir)]
     for group in scenario_groups(pending):
         report = await validate_group(
             report, group, instructions(group), config, servers, spec_dir, feature, sha,
-            base_url, run_dir,
+            base_url, run_dir, restart_session,
         )  # fmt: skip
     if operator_pending(config, report):
         report = await run_operator_phase(
@@ -1271,6 +1313,7 @@ async def validate_group(
     sha: str,
     base_url: str,
     run_dir: Path,
+    restart_session=None,
 ) -> dict:
     report_path = run_dir / "report.json"
     ids = ", ".join(s.id for s in group)
@@ -1279,7 +1322,7 @@ async def validate_group(
     start = report
     for attempt in (1, 2):
         pipeline_status.step("validating" if attempt == 1 else "completing report")
-        await _run_until_out_of_turns(instructions, task, config, servers, run_dir)
+        await _run_until_out_of_turns(instructions, task, config, servers, run_dir, restart_session)
         report, new_setup = merge_group(start, vr.load_report(report_path)[0], group)
         write_file(report_path, json.dumps(report, indent=2) + "\n")
         _escalate_setup_problem(spec_dir, feature, sha, base_url, report)
@@ -1307,18 +1350,31 @@ def agent_max_turns(config: dict, scenarios: list[vr.Scenario]) -> int:
 
 
 async def _run_until_out_of_turns(
-    instructions: str, task: str, config: dict, servers: dict, run_dir: Path
+    instructions: str,
+    task: str,
+    config: dict,
+    servers: dict,
+    run_dir: Path,
+    restart_session=None,
 ) -> None:
     """Run the validation agent; running out of turns ends the run, not the
-    stage, so the verdicts it saved are kept and the next pass finishes the rest."""
+    stage, so the verdicts it saved are kept and the next pass finishes the rest.
+    A session that still ended with unsaved browsing (out of turns, or past the
+    stop check) is restarted, rather than leaving the next launch a session the
+    app may have rotated out."""
+    session_state: dict = {}
     try:
-        await run_validation_agent(instructions, task, config, servers, run_dir)
+        await run_validation_agent(
+            instructions, task, config, servers, run_dir, session_state=session_state
+        )
     except ResultError as e:
         if "maximum number of turns" not in str(e):
             raise
         log(
             f"The validation agent used all {config['max_turns']} turns; keeping its report so far."
         )
+    if session_state.get("unsaved") and restart_session:
+        await restart_session()
 
 
 def _escalate_setup_problem(

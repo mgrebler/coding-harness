@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / ".claude/agents"))
 import ch_6_validate_auto as va
@@ -455,7 +455,7 @@ class _RunCase(_ProjectCase):
         reports = iter(reports)
         calls = []
 
-        async def agent(instructions, task, config, mcp, run_dir):
+        async def agent(instructions, task, config, mcp, run_dir, **_):
             calls.append(task)
             report = next(reports)
             for entry in report.get("scenarios", []):
@@ -574,7 +574,7 @@ class TestRun(_RunCase):
         }
         write, calls = self._agent_writing(partial, passing)
 
-        async def agent(instructions, task, config, mcp, run_dir):
+        async def agent(instructions, task, config, mcp, run_dir, **_):
             await write(instructions, task, config, mcp, run_dir)
             if len(calls) == 1:
                 raise va.ResultError("Reached maximum number of turns (300)")
@@ -1129,6 +1129,45 @@ class TestSessionSaveGate(unittest.TestCase):
                 self._call(hook, f"{va.BROWSER_TOOL_PREFIX}snapshot")
                 self.assertEqual(self._call(hook, va.CLOSE_BROWSER_TOOL), "allow")
 
+    def test_the_agent_may_not_finish_with_unsaved_browsing(self):
+        """100: the US3 session browsed, then ended without saving or closing; the
+        next session launched from a rotated-out cookie and the run escalated."""
+        with tempfile.TemporaryDirectory() as d:
+            state = {}
+            hook = va._session_save_gate(Path(d), state)
+            stop = va._unsaved_session_stop_hook(state)
+
+            def finish(active=False):
+                return asyncio.run(stop({"stop_hook_active": active}, None, None))
+
+            self.assertEqual(finish(), {})
+            self._call(hook, f"{va.BROWSER_TOOL_PREFIX}navigate")
+            self.assertEqual(finish()["decision"], "block")
+            self.assertEqual(finish(active=True), {})
+            self._call(hook, va.SAVE_SESSION_TOOL, filename=va.STORAGE_STATE_FILENAME)
+            self.assertEqual(finish(), {})
+            self._call(hook, va.SIGN_IN_TOOL)
+            self._call(hook, f"{va.BROWSER_TOOL_PREFIX}snapshot")
+            self.assertEqual(finish(), {})
+
+    def test_a_session_that_still_ended_unsaved_is_restarted(self):
+        """Running out of turns mid-scenario ends the session past the stop check."""
+        for unsaved in (True, False):
+            restart = AsyncMock()
+
+            async def agent(*_args, session_state, unsaved=unsaved, **_):
+                session_state["unsaved"] = unsaved
+                raise va.ResultError("Reached maximum number of turns (5)")
+
+            with (
+                patch.object(va, "run_validation_agent", side_effect=agent),
+                patch.object(va, "log"),
+            ):
+                asyncio.run(
+                    va._run_until_out_of_turns("i", "t", {"max_turns": 5}, {}, Path("/r"), restart)
+                )
+            self.assertEqual(restart.await_count, int(unsaved))
+
     def test_after_signing_in_again_the_browser_closes_without_saving(self):
         with tempfile.TemporaryDirectory() as d:
             hook = va._session_save_gate(Path(d))
@@ -1160,7 +1199,7 @@ class TestDisposableAccount(_RunCase):
 
         servers = []
 
-        async def agent(instructions, task, config, mcp, run_dir):
+        async def agent(instructions, task, config, mcp, run_dir, **_):
             servers.append(sorted(mcp))
             entries = [{"id": "US1-AS1", "verdict": "PASS", "observed": "ok"}]
             (run_dir / "US1-AS1.webm").write_bytes(b"x")
@@ -1218,7 +1257,7 @@ class TestScenarioGroups(_RunCase):
         """Writes only its own group's entries, as if it overwrote report.json."""
         calls = []
 
-        async def agent(instructions, task, config, mcp, run_dir):
+        async def agent(instructions, task, config, mcp, run_dir, **_):
             calls.append((task, instructions))
             entries = []
             for sid in _ids(task):
@@ -1347,7 +1386,7 @@ class TestActionCommands(_RunCase):
         }
         servers = []
 
-        async def agent(instructions, task, config, mcp, run_dir):
+        async def agent(instructions, task, config, mcp, run_dir, **_):
             servers.append((sorted(mcp), instructions))
             (run_dir / "US1-AS1.webm").write_bytes(b"x")
             entries = [{"id": "US1-AS1", "verdict": "PASS", "observed": "ok"}]
