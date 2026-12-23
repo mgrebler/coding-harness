@@ -88,6 +88,27 @@ def group_brief(feature: str, group: list[str], spec_dir: Path) -> str:
     )
 
 
+def stuck_reasons(spec_dir: Path, lines: list[str], limit: int = 400) -> list[str]:
+    """The latest code-notes.md section about each of these task lines, for a
+    stop that would otherwise list only the tasks left unchecked: 088's agent
+    noted "Do T019 first, then T009" there, and the stop didn't say so."""
+    sections = re.split(r"(?m)^(?=##\s)", read_optional(spec_dir / CODE_NOTES_FILENAME, ""))
+    reasons = []
+    for line in lines:
+        task_id = _task_id(line)
+        about = [
+            sec
+            for sec in sections
+            if task_id
+            and sec.startswith("##")
+            and task_id in _TASK_ID_RE.findall(sec.splitlines()[0])
+        ]
+        if about:
+            text = " ".join(about[-1].removeprefix("##").split())
+            reasons.append(text[:limit] + ("…" if len(text) > limit else ""))
+    return reasons
+
+
 async def run_in_groups(
     log,
     feature: str,

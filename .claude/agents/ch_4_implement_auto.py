@@ -664,9 +664,20 @@ async def _run_implementation_agent(
             f"  {line.strip()[:160]}"
             for line in unchecked_task_lines(tasks, exclude_tag="[MANUAL]")
         ),
+        *_notes_on_stuck_tasks(spec_dir, unchecked_task_lines(tasks, exclude_tag="[MANUAL]")),
         "Tag out-of-repo work [MANUAL], remove a task another stage owns, or do the work, "
         "then re-run this script.",
     )
+
+
+def _notes_on_stuck_tasks(spec_dir: Path, lines: list[str]) -> list[str]:
+    reasons = task_groups.stuck_reasons(spec_dir, lines)
+    if not reasons:
+        return []
+    return [
+        f"What the agent noted ({task_groups.CODE_NOTES_FILENAME}):",
+        *(f"  {r}" for r in reasons),
+    ]
 
 
 async def _run_ci_fix_agent(

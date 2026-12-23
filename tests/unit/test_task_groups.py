@@ -121,5 +121,29 @@ class TestRunInGroups(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(briefs), 2 + task_groups.MAX_ATTEMPTS)
 
 
+class TestStuckReasons(unittest.TestCase):
+    def test_quotes_the_latest_notes_section_for_each_stuck_task(self):
+        """088: the agent wrote why T009 was blocked to code-notes.md; the stop
+        listed only the unchecked task."""
+        notes = (
+            "# Code notes\n\n## T009 [IMPL]\n- wired the copy\n\n## T019 [IMPL]\n- done\n\n"
+            "## T009 [IMPL] (amended) - BLOCKED\n- Not implemented: it imports a module T019 "
+            "creates. Do T019 first.\n- Remaining: the Android tap.\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / task_groups.CODE_NOTES_FILENAME).write_text(notes)
+            reasons = task_groups.stuck_reasons(
+                Path(d), ["- [ ] T009 [IMPL] wire", "- [ ] T030 [IMPL] other"]
+            )
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("T009 [IMPL] (amended) - BLOCKED", reasons[0])
+        self.assertIn("Do T019 first", reasons[0])
+        self.assertNotIn("wired the copy", reasons[0])
+
+    def test_nothing_without_notes(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(task_groups.stuck_reasons(Path(d), ["- [ ] T009 [IMPL] x"]), [])
+
+
 if __name__ == "__main__":
     unittest.main()

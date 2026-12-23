@@ -328,6 +328,8 @@ async def _run_test_agent_if_needed(
         return tasks
     for line in unchecked:
         log(f"  {line.strip()[:120]}")
+    for reason in task_groups.stuck_reasons(spec_dir, unchecked):
+        log(f"  noted: {reason}")
     if _declared_undeliverable(spec_dir):
         log(
             f"WAITING: the test agent says the task(s) below can't be written as failing tests "

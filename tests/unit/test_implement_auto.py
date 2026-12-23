@@ -145,9 +145,11 @@ class TestRunImplementationAgent(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as d:
             spec_dir = Path(d)
             _write_tasks(spec_dir, "- [ ] T001 [IMPL] todo\n")
+            (spec_dir / "code-notes.md").write_text("## T001 [IMPL] BLOCKED\n- Do T019 first.\n")
 
             with (
                 patch.object(impl_auto.local_agent_loop, "run_generation", new=AsyncMock()),
+                patch.object(impl_auto, "log") as log,
                 self.assertRaises(SystemExit) as cm,
             ):
                 await impl_auto._run_implementation_agent(
@@ -161,6 +163,8 @@ class TestRunImplementationAgent(unittest.IsolatedAsyncioTestCase):
                 )
 
             self.assertEqual(cm.exception.code, impl_auto.HUMAN_ACTION_EXIT_CODE)
+            logged = "\n".join(str(c.args[0]) for c in log.call_args_list)
+            self.assertIn("Do T019 first.", logged)
 
 
 if __name__ == "__main__":
