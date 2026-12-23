@@ -8,6 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / ".claude/agents"))
 from agent_common.driving_agent import (
+    ASSUME_CHEAP_CHOICES,
     DOCKER_SCOPE_GUARDRAIL,
     FIX_AGENT_GIT_AND_EXTERNAL_SYSTEM_GUARDRAILS,
     HUMAN_REVIEW_ATTESTATION_GUARDRAIL,
@@ -66,6 +67,19 @@ class TestHumanReviewAttestationGuardrail(unittest.TestCase):
                 self.assertIn(
                     "{HUMAN_REVIEW_ATTESTATION_GUARDRAIL}", script.read_text(encoding="utf-8")
                 )
+
+
+class TestAssumeCheapChoices(unittest.TestCase):
+    def test_records_assumptions_and_names_what_still_needs_a_human(self):
+        self.assertIn("assumptions.md", ASSUME_CHEAP_CHOICES)
+        for costly in ("technology", "data model", "security", "production"):
+            self.assertIn(costly, ASSUME_CHEAP_CHOICES)
+
+    def test_every_authoring_stage_gives_it_to_its_agents(self):
+        for stage in ("ch_1_plan", "ch_2_tasks", "ch_3_test", "ch_4_implement", "ch_5_docs"):
+            with self.subTest(stage=stage):
+                source = (AGENTS_DIR / f"{stage}_auto.py").read_text(encoding="utf-8")
+                self.assertIn("{ASSUME_CHEAP_CHOICES}", source)
 
 
 if __name__ == "__main__":

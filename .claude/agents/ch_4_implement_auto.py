@@ -55,6 +55,7 @@ from agent_common.critic_loop import (
     run_two_gate_loop,
 )
 from agent_common.driving_agent import (
+    ASSUME_CHEAP_CHOICES,
     FIX_AGENT_GIT_AND_EXTERNAL_SYSTEM_GUARDRAILS,
     HUMAN_REVIEW_ATTESTATION_GUARDRAIL,
 )
@@ -214,6 +215,7 @@ Key rules:
 - After each task, run this project's typecheck command as declared in constitution §12 (CI Requirements)
 - The code will be evaluated by a Code Quality Review agent using the principles above — implement accordingly
 - Do not stop until every task your instructions name is marked - [x] in tasks.md
+{ASSUME_CHEAP_CHOICES}
 {HUMAN_REVIEW_ATTESTATION_GUARDRAIL}
 """,
         tools=["Read", "Write", "Edit", "Bash", "Glob", "Grep"],

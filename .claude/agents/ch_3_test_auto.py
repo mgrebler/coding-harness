@@ -54,6 +54,7 @@ from agent_common.critic_loop import (
     run_two_gate_loop,
 )
 from agent_common.driving_agent import (
+    ASSUME_CHEAP_CHOICES,
     FIX_AGENT_GIT_AND_EXTERNAL_SYSTEM_GUARDRAILS,
     HUMAN_REVIEW_ATTESTATION_GUARDRAIL,
 )
@@ -162,6 +163,7 @@ Key rules:
 - A [TEST] task that updates an existing test: change only the cases it names so they assert
   the new behaviour, and confirm they now fail against the current code, like any new test
 - Do not stop until every [TEST] task your instructions name is marked [x] in tasks.md
+{ASSUME_CHEAP_CHOICES}
 {HUMAN_REVIEW_ATTESTATION_GUARDRAIL}
 """,
         tools=["Read", "Write", "Edit", "Bash", "Glob", "Grep"],

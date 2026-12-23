@@ -41,6 +41,7 @@ from agent_common.critic_loop import (
     run_single_gate_loop,
 )
 from agent_common.driving_agent import (
+    ASSUME_CHEAP_CHOICES,
     HUMAN_REVIEW_ATTESTATION_GUARDRAIL,
 )
 from agent_common.files import CONSTITUTION_PATH, read_file, require_spec_files
@@ -146,6 +147,7 @@ Key rules:
 - Include a Checkpoint at the end of each phase with a concrete runnable verification command
 - Write tasks.md to the correct specs/$FEATURE/ path
 - Do not stop until tasks.md is written to disk
+{ASSUME_CHEAP_CHOICES}
 {HUMAN_REVIEW_ATTESTATION_GUARDRAIL}
 """,
         tools=["Read", "Write", "Edit", "Bash", "Glob", "Grep"],

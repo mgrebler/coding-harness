@@ -56,6 +56,20 @@ writing ch-4-implement-critic-escalation-review.md with a fabricated human
 `Reviewed by:` line, modelled on a legitimately human-written one it had read."""
 
 
+ASSUMPTIONS_FILENAME = "assumptions.md"
+ASSUME_CHEAP_CHOICES = (
+    "- When a detail is undecided and cheap to change later (a setting or environment "
+    "variable's value, a threshold, limit or timeout, copy, a name, a default), pick the "
+    "sensible value and carry on: append one bullet to specs/<feature>/"
+    f"{ASSUMPTIONS_FILENAME}, `- <what> (<stage>): assumed <value>; alternative <other>; "
+    "change it in <file or setting>`, for a human to confirm at the end. Leave a decision "
+    "open, or stop, only when reversing it after the feature is built would mean redoing "
+    "work: technology, the data model, security, privacy, tenancy, money, irreversible "
+    "actions, production."
+)
+"""The user answered most of the harness's questions with "carry on"; a value
+that can be edited later is assumed and listed for the end review instead."""
+
 FIX_AGENT_GIT_AND_EXTERNAL_SYSTEM_GUARDRAILS = (
     "- No agent may rewrite git history or forge commit metadata — no `GIT_AUTHOR_DATE`/"
     "`GIT_COMMITTER_DATE` overrides, no `rebase`, `commit --amend`, `filter-branch`, or "

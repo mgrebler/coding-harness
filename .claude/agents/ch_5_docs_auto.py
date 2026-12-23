@@ -54,6 +54,7 @@ from agent_common.critic_loop import (
     run_single_gate_loop,
 )
 from agent_common.driving_agent import (
+    ASSUME_CHEAP_CHOICES,
     HUMAN_REVIEW_ATTESTATION_GUARDRAIL,
 )
 from agent_common.files import CONSTITUTION_PATH, MEMORY_DIR, read_file, require_spec_files
@@ -155,6 +156,7 @@ Process:
 
 You do not touch code, specs, plans, or tasks. Your only output is docs/.
 
+{ASSUME_CHEAP_CHOICES}
 {HUMAN_REVIEW_ATTESTATION_GUARDRAIL}
 """,
         tools=["Read", "Write", "Edit", "Bash", "Glob", "Grep"],

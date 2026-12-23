@@ -48,6 +48,7 @@ from agent_common.critic_loop import (
     run_two_gate_loop,
 )
 from agent_common.driving_agent import (
+    ASSUME_CHEAP_CHOICES,
     HUMAN_REVIEW_ATTESTATION_GUARDRAIL,
 )
 from agent_common.files import (
@@ -123,6 +124,7 @@ Key rules:
   incomplete.
 - The plan will be evaluated by an Architecture Review agent using the principles above — design accordingly
 - Do not stop until plan.md is written to disk
+{ASSUME_CHEAP_CHOICES}
 {HUMAN_REVIEW_ATTESTATION_GUARDRAIL}
 """,
         tools=["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
