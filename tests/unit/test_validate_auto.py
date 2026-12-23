@@ -146,7 +146,7 @@ class TestDeploy(_ProjectCase):
         run_dir.mkdir(parents=True, exist_ok=True)
         env = va.hook_env(FEATURE, SHA, FEATURE, 5, self.spec_dir, run_dir)
         with (
-            patch.object(va.subprocess, "run", return_value=_done(returncode, stdout)) as run,
+            patch.object(va, "run_shell", return_value=_done(returncode, stdout)) as run,
             patch.object(va, "log"),
         ):
             url = va.deploy(config, env, run_dir)
@@ -187,7 +187,7 @@ class TestEnvironmentLock(unittest.TestCase):
             calls.append(cmd)
             return _done(lock_rc if cmd == "lock" else unlock_rc)
 
-        with patch.object(va.subprocess, "run", side_effect=run), patch.object(va, "log"):
+        with patch.object(va, "run_shell", side_effect=run), patch.object(va, "log"):
             try:
                 with va.environment_lock(config, {}):
                     calls.append("body")
@@ -219,7 +219,7 @@ class TestEnvironmentLock(unittest.TestCase):
 class TestSeed(_ProjectCase):
     def _seed(self, config, result=None):
         with (
-            patch.object(va.subprocess, "run", return_value=result) as run,
+            patch.object(va, "run_shell", return_value=result) as run,
             patch.object(va, "log"),
         ):
             return va.seed(config, {"VALIDATION_SHA": SHA}, "https://p.example"), run
@@ -506,7 +506,7 @@ class TestRun(_RunCase):
         report = {"scenarios": [{"id": "US1-AS1", "verdict": "PASS", "observed": "ok"}]}
         (run_dir / "report.json").write_text(json.dumps(report))
         agent, calls = self._agent_writing()
-        with patch.object(va.subprocess, "run") as hooks:
+        with patch.object(va, "run_shell") as hooks:
             exited, _, _, comment = self._run(agent, config=LOCKED)
         self.assertIsNone(exited)
         self.deploy.assert_not_called()
@@ -520,7 +520,7 @@ class TestRun(_RunCase):
             "scenarios": [{"id": "US1-AS1", "verdict": "PASS", "observed": "ok", "record": 1}]
         }
         agent, _ = self._agent_writing(passing)
-        with patch.object(va.subprocess, "run", return_value=_done()) as hooks:
+        with patch.object(va, "run_shell", return_value=_done()) as hooks:
             self.assertIsNone(self._run(agent, config=LOCKED)[0])
         self.assertEqual([c.args[0] for c in hooks.call_args_list], ["lock", "unlock"])
 

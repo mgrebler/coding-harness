@@ -91,7 +91,13 @@ from claude_agent_sdk import (
 
 from agent_common import github_pr, local_agent_loop, ollama, pipeline_status, usage
 from agent_common import validation_report as vr
-from agent_common.console import SessionLimitError, make_logger, setup_log_file, stream_query
+from agent_common.console import (
+    SessionLimitError,
+    make_logger,
+    run_shell,
+    setup_log_file,
+    stream_query,
+)
 from agent_common.critic_loop import run_cli
 from agent_common.driving_agent import (
     FIX_AGENT_GIT_AND_EXTERNAL_SYSTEM_GUARDRAILS,
@@ -474,14 +480,7 @@ def run_hook(
 ) -> subprocess.CompletedProcess:
     log(f"Running {key}: {config[key]}")
     try:
-        return subprocess.run(  # noqa: S602 — a project-authored shell command from pipeline.json
-            config[key],
-            shell=True,
-            env=env,
-            stdout=subprocess.PIPE if capture else None,
-            text=True,
-            timeout=timeout_s,
-        )
+        return run_shell(config[key], env=env, timeout=timeout_s, capture=capture)
     except subprocess.TimeoutExpired:
         _fail(f"{key} did not finish within {timeout_s / 60:g} minutes.")
 
@@ -508,9 +507,7 @@ def environment_lock(config: dict, env: dict) -> Iterator[None]:
 
 def _release_environment(config: dict, env: dict) -> bool:
     try:
-        code = subprocess.run(  # noqa: S602 — a project-authored shell command from pipeline.json
-            config["unlock_command"], shell=True, env=env, timeout=UNLOCK_TIMEOUT_S
-        ).returncode
+        code = run_shell(config["unlock_command"], env=env, timeout=UNLOCK_TIMEOUT_S).returncode
     except subprocess.TimeoutExpired:
         code = None
     if code != 0:
