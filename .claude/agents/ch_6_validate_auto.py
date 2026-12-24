@@ -1065,8 +1065,10 @@ Verdicts:
   Give the reason. Add "manual": true only when no browser session could ever check it,
   however the preview were set up: it needs a native device or app, a real mailbox, a real
   Apple/Google/email first sign-in, or a physical action. It then goes on a list for a
-  person to check instead of failing the run. Missing data, a step that needs operator or
-  staff access, and errors on the page are never manual.
+  person to check instead of failing the run, so also give "check": the exact steps (which
+  device, app or site, which account, what to tap) and what they should see. Never stop to
+  ask the person anything: what only they can do goes in these checks. Missing data, a step
+  that needs operator or staff access, and errors on the page are never manual.
 - NOT_APPLICABLE: QS-* scenarios only, for quickstart sections that only make sense in a
   local checkout (installing dependencies, running migrations, starting a dev server). Give
   the reason. Never use it for a section a user could follow on the deployed app.
@@ -1078,6 +1080,7 @@ Verdicts:
   "recording": "<file name of the video this scenario is a chapter of>",
   "steps": ["<what you did>", ...], "observed": "<what you saw>",
   "reason": "<required for BLOCKED/NOT_APPLICABLE>", "manual": true (only as above),
+  "check": {{"steps": ["<step>", ...], "expected": "<what they should see>"}} (manual only),
   "evidence": ["<absolute path of each screenshot or action transcript>", ...]}}]}}
 Leave "setup" empty if you created no data.
 
@@ -2113,14 +2116,16 @@ async def validate_head(config: dict, spec_dir: Path, feature: str, branch: str,
         _fail(str(e))
     log("Report posted to the PR." if posted else "Report already on the PR.")
     post_usage_report(pr["number"], feature)
+    manual = vr.manual_checks(report)
+    if manual:
+        log("Manual checks for you:\n" + "\n".join(vr.manual_check_lines(report, scenarios)))
 
     if vr.needs_attention(report):
         return Failed(sha, pr, report, run_dir, base_url)
     write_complete_marker(spec_dir, sha)
-    manual = vr.manual_checks(report)
     log(
         "All scenarios validated"
-        + (f", except {len(manual)} manual check(s) listed in the report" if manual else "")
+        + (f", except the {len(manual)} manual check(s) above" if manual else "")
         + f". Review the recordings in {run_dir}/, then mark {pr['url']} ready for review."
     )
     return None

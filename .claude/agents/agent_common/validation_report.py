@@ -249,7 +249,28 @@ def _manual_problem(entry: dict, sid: str) -> str | None:
         return f"{sid}: '{MANUAL}' must be true when present"
     if entry.get("verdict") != BLOCKED:
         return f"{sid}: only a BLOCKED verdict can be '{MANUAL}'"
-    return None
+    # Reports from before steps were required carry their manual checks forward without them.
+    if CARRIED_FROM in entry or _check_steps(entry):
+        return None
+    return (
+        f"{sid}: a manual check needs a 'check' with 'steps' (a non-empty list of the exact "
+        "steps for the user) and 'expected' (what they should see)"
+    )
+
+
+def _check_steps(entry: dict) -> tuple[list[str], str] | None:
+    """A manual entry's steps and expected result, or None if it has no valid 'check'."""
+    check = entry.get("check")
+    if not isinstance(check, dict):
+        return None
+    steps, expected = check.get("steps"), check.get("expected")
+    if not (
+        isinstance(steps, list) and steps and all(isinstance(x, str) and x.strip() for x in steps)
+    ):
+        return None
+    if not (isinstance(expected, str) and expected.strip()):
+        return None
+    return steps, expected
 
 
 def _covered_problems(entry: dict, scenario: Scenario, passed: set[str]) -> list[str]:
@@ -294,6 +315,26 @@ def manual_checks(report: dict) -> list[dict]:
     return [e for e in report["scenarios"] if is_manual(e)]
 
 
+def manual_check_lines(report: dict, scenarios: list[Scenario]) -> list[str]:
+    """The manual checks as a numbered list of what the user does and should
+    see, with checks that start the same way (the same device or site) together
+    so they can be done in one sitting."""
+    text = {s.id: s.text for s in scenarios}
+    checks = sorted(
+        manual_checks(report),
+        key=lambda e: c[0][0].strip().lower() if (c := _check_steps(e)) else "~",
+    )
+    lines = []
+    for n, entry in enumerate(checks, 1):
+        title = f"{n}. **{entry['id']}** {_cell(text.get(entry['id'], ''))}"
+        if steps := _check_steps(entry):
+            lines += [title, *(f"   - {_cell(step)}" for step in steps[0])]
+            lines.append(f"   Expected: {_cell(steps[1])}")
+        else:
+            lines.append(f"{title}: {_cell(entry.get('reason', ''))}")
+    return lines
+
+
 def comment_marker(sha: str) -> str:
     return f"{COMMENT_MARKER_PREFIX}{sha} -->"
 
@@ -309,7 +350,7 @@ def render_markdown(
         for v, n in counts.items()
         if n
     )
-    rows, manual_list = [], []
+    rows = []
     for scenario in scenarios:
         entry = entries[scenario.id]
         detail = entry.get("reason") or entry.get("observed", "")
@@ -318,11 +359,12 @@ def render_markdown(
             f"| {scenario.id} | {verdict} | {_cell(scenario.text)} | {_cell(detail)} "
             f"| {_evidence_cell(entry, run_dir)} |"
         )
-        if is_manual(entry):
-            manual_list.append(f"- **{scenario.id}** {_cell(scenario.text)}: {_cell(detail)}\n")
+    manual_list = manual_check_lines(report, scenarios)
     manual_section = (
-        "### Manual checks\n\nNo browser session can check these, so they need a person "
-        "(on a device, in a real mailbox):\n\n" + "".join(manual_list) + "\n"
+        "### Manual checks\n\nThe harness couldn't check these, so they need you (on a device, "
+        "in a real mailbox). Each says what to do and what you should see:\n\n"
+        + "\n".join(manual_list)
+        + "\n\n"
         if manual_list
         else ""
     )

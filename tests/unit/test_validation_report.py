@@ -311,6 +311,10 @@ MANUAL_ENTRY = {
     "verdict": "BLOCKED",
     "reason": "needs a native device",
     "manual": True,
+    "check": {
+        "steps": ["On an iPhone, open the dev build signed in as v104-1@", "Tap the push"],
+        "expected": "The item opens",
+    },
 }
 PLAIN_BLOCKED = {"id": "US1-AS3", "verdict": "BLOCKED", "reason": "not seeded"}
 
@@ -328,6 +332,9 @@ class TestManualChecks(unittest.TestCase):
             for entry, problem in (
                 ({**MANUAL_ENTRY, "verdict": "PASS", "observed": "ok"}, "only a BLOCKED"),
                 ({**MANUAL_ENTRY, "manual": "yes"}, "must be true"),
+                ({k: v for k, v in MANUAL_ENTRY.items() if k != "check"}, "'check'"),
+                ({**MANUAL_ENTRY, "check": {"steps": [], "expected": "x"}}, "'check'"),
+                ({**MANUAL_ENTRY, "check": {"steps": ["a"], "expected": " "}}, "'check'"),
             ):
                 with self.subTest(entry=entry):
                     problems = vr.entry_problems(entry, vr.Scenario("US1-AS2", "x"), Path(d))
@@ -345,7 +352,38 @@ class TestManualChecks(unittest.TestCase):
         self.assertIn("1 BLOCKED (1 manual)", md)
         self.assertIn("| US1-AS2 | BLOCKED (manual) |", md)
         self.assertIn("### Manual checks", md)
-        self.assertIn("- **US1-AS2** Push opens the item: needs a native device", md)
+        self.assertIn("1. **US1-AS2** Push opens the item", md)
+        self.assertIn(
+            "   - On an iPhone, open the dev build signed in as v104-1@\n   - Tap the push", md
+        )
+        self.assertIn("   Expected: The item opens", md)
+
+    def test_a_carried_manual_check_from_before_steps_were_required_still_counts(self):
+        old = {k: v for k, v in MANUAL_ENTRY.items() if k != "check"}
+        carried = {**old, "carried_from": "abc123def456"}
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(vr.entry_problems(carried, vr.Scenario("US1-AS2", "x"), Path(d)), [])
+            md = vr.render_markdown(
+                {"scenarios": [carried]}, [vr.Scenario("US1-AS2", "x")], "a" * 40, "u", Path(d)
+            )
+        self.assertIn("1. **US1-AS2** x: needs a native device", md)
+
+    def test_checks_on_the_same_device_are_listed_together(self):
+        def manual(sid, first):
+            return {**MANUAL_ENTRY, "id": sid, "check": {"steps": [first], "expected": "ok"}}
+
+        report = {
+            "scenarios": [
+                manual("US1-AS1", "On an iPhone, open the app"),
+                manual("US1-AS2", "In Gmail, open the forwarding email"),
+                manual("US1-AS3", "On an iPhone, open the app"),
+            ]
+        }
+        lines = vr.manual_check_lines(
+            report, [vr.Scenario(e["id"], e["id"]) for e in report["scenarios"]]
+        )
+        ids = [line.split("**")[1] for line in lines if line[:1].isdigit()]
+        self.assertEqual(ids, ["US1-AS2", "US1-AS1", "US1-AS3"])
 
 
 if __name__ == "__main__":

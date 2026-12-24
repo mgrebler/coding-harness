@@ -706,7 +706,8 @@ For the commit at HEAD, `ch_6_validate_auto.py`:
    next one. It
    writes one verdict per scenario: `PASS`, `FAIL`, `BLOCKED` (with a
    reason, and `"manual": true` when no browser session could ever check it: a native device or
-   app, a real mailbox, a real Apple/Google/email first sign-in, a physical action), or — for quickstart sections that only make sense in a local checkout —
+   app, a real mailbox, a real Apple/Google/email first sign-in, a physical action, plus a `"check"`
+   with the exact steps and what you should see), or — for quickstart sections that only make sense in a local checkout —
    `NOT_APPLICABLE` (with a reason). It has no Bash and can only read and write inside the run
    directory. The browser server is held to the same limits: its code-running tool
    (`browser_run_code_unsafe`) is denied, it starts in the run directory with `--ignore-roots`
@@ -724,8 +725,10 @@ For the commit at HEAD, `ch_6_validate_auto.py`:
 8. Posts the report as a PR comment (once per commit). With `fix_rounds` set, FAIL verdicts first
    go to the fix loop (see § Fix loop). Any FAIL/BLOCKED left writes
    `specs/NNN-feature/ch-6-validate-escalation.md` and exits non-zero. Manual checks don't count:
-   the report lists them under "Manual checks" for a person to do, a run with only those left
-   completes, and later commits carry them forward like PASSes.
+   a run with only those left completes, and later commits carry them forward like PASSes. Neither
+   agent stops to ask you anything; what only you can do ends up in one numbered list, under
+   "Manual checks" in the report and in ch-6's log at the end. Each gives the steps and the
+   expected result, with checks on the same device or site next to each other.
 
 The stage never merges and never marks the PR ready for review. It commits nothing after
 choosing the commit to validate (see § Fixtures for the one commit it makes before, and § Fix

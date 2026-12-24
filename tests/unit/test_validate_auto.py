@@ -498,7 +498,7 @@ class _RunCase(_ProjectCase):
             patch.object(va, "run_operator_agent", side_effect=operator or _no_operator),
             patch.object(va.github_pr, "post_comment_once", return_value=True) as comment,
             patch.object(va, "post_usage_report") as self.usage_report,
-            patch.object(va, "log"),
+            patch.object(va, "log") as self.log,
         ):
             try:
                 asyncio.run(va.run(FEATURE, **run_args))
@@ -737,6 +737,22 @@ class TestOperatorPhase(_RunCase):
         self.assertEqual(exited, 1)
         escalation = (self.spec_dir / va.ESCALATION_FILENAME).read_text()
         self.assertIn("src/app.ts", escalation)
+
+    def test_manual_checks_are_printed_with_their_steps(self):
+        manual = {
+            "scenarios": [
+                {
+                    "id": "US1-AS1",
+                    "verdict": "BLOCKED",
+                    "reason": "needs an iPhone",
+                    "manual": True,
+                    "check": {"steps": ["Open the app on an iPhone"], "expected": "It opens"},
+                }
+            ]
+        }
+        self.assertIsNone(self._run(self._agent_writing(manual)[0])[0])
+        logged = "\n".join(str(c.args[0]) for c in self.log.call_args_list)
+        self.assertIn("   - Open the app on an iPhone\n   Expected: It opens", logged)
 
     def test_only_manual_checks_left_skips_the_phase(self):
         manual = {
@@ -1388,6 +1404,7 @@ class TestScenarioGroups(_RunCase):
                 entry = {"id": sid, "verdict": verdict, "observed": "ok"}
                 if verdict == "MANUAL":
                     entry = {"id": sid, "verdict": "BLOCKED", "reason": "device", "manual": True}
+                    entry["check"] = {"steps": ["On an iPhone, open the app"], "expected": "ok"}
                 if sid == "SC-001":
                     entry["covered_by"] = ["US1-AS1"]
                 else:
