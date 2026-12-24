@@ -55,18 +55,29 @@ _AMENDMENTS_TO_APPLY_RE = re.compile(r"(?ms)^## Amendments to Apply\s*$(.*?)(?=^
 _NOTHING_RE = re.compile(r"(?i)^[*_]*(none|no open items|nothing pending)\b")
 
 
+CHEAP_TO_CHANGE = (
+    "a setting or environment variable's value, a threshold, limit or timeout, copy, a name, "
+    "a default"
+)
+REDO_IF_CHANGED = (
+    "technology, the data model, security, privacy, tenancy, money, irreversible actions, "
+    "production"
+)
+"""What the harness decides itself and records for the end review, and what
+it leaves to the user: the user answered most of its questions with "carry
+on". The pipeline's agents (driving_agent.ASSUME_CHEAP_CHOICES) and a session
+fixing up a stop (fix_up_guidance) get the same lists."""
+
+
 def fix_up_guidance(spec_dir: Path) -> str:
-    """For a Claude Code session fixing things up after a stage stops: the
-    pipeline's own agents assume what is cheap to change, and a session asking
-    the user such things undid that (the user answered most with "carry on")."""
+    """For a Claude Code session fixing things up after a stage stops, printed
+    with every stop and escalation."""
     return (
         "If you fix this up in a Claude Code session: decide anything cheap to change later "
-        "yourself (a setting or environment variable's value, a threshold, limit or timeout, "
-        "copy, a name, a default) and record each choice as a bullet in "
+        f"yourself ({CHEAP_TO_CHANGE}) and record each choice as a bullet in "
         f"{spec_dir / ASSUMPTIONS_FILENAME}, which is listed for the user to confirm at the "
-        "end of the pipeline. Ask the user only about what would mean redoing work: "
-        "technology, the data model, security, privacy, tenancy, money, irreversible actions, "
-        "production, and amendments under Pending Human Approvals."
+        f"end of the pipeline. Ask the user only about what would mean redoing work: "
+        f"{REDO_IF_CHANGED}, and amendments under Pending Human Approvals."
     )
 
 

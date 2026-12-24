@@ -82,12 +82,16 @@ class TestAssumeCheapChoices(unittest.TestCase):
                 self.assertIn("{ASSUME_CHEAP_CHOICES}", source)
 
     def test_every_pipeline_skill_tells_the_session_how_to_fix_up_a_stop(self):
-        """A session fixing up after a stop asked the user values it could have assumed."""
+        """A session fixing up after a stop asked the user values it could have
+        assumed. The guidance is printed with every stop, so the skills point at it
+        instead of keeping their own copies of its lists."""
         skills = sorted((AGENTS_DIR.parent / "skills").glob("ch-*auto/SKILL.md"))
         self.assertEqual(len(skills), 7)
         for skill in skills:
             with self.subTest(skill=skill.parent.name):
-                self.assertIn("assumptions.md", skill.read_text(encoding="utf-8"))
+                text = skill.read_text(encoding="utf-8")
+                self.assertIn("follow the guidance it prints", text)
+                self.assertNotIn("threshold, limit or timeout", text)
 
 
 if __name__ == "__main__":

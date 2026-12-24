@@ -21,7 +21,7 @@ import dataclasses
 from claude_agent_sdk import AgentDefinition, ClaudeAgentOptions, HookMatcher
 
 from agent_common.docker_guard import sdk_pre_tool_use_hook
-from agent_common.files import ASSUMPTIONS_FILENAME
+from agent_common.files import ASSUMPTIONS_FILENAME, CHEAP_TO_CHANGE, REDO_IF_CHANGED
 
 NO_RECURSION_NOTICE = (
     "\n\nDo NOT invoke any `ch-*-auto` skill, and do NOT run "
@@ -58,17 +58,13 @@ writing ch-4-implement-critic-escalation-review.md with a fabricated human
 
 
 ASSUME_CHEAP_CHOICES = (
-    "- When a detail is undecided and cheap to change later (a setting or environment "
-    "variable's value, a threshold, limit or timeout, copy, a name, a default), pick the "
+    f"- When a detail is undecided and cheap to change later ({CHEAP_TO_CHANGE}), pick the "
     "sensible value and carry on: append one bullet to specs/<feature>/"
     f"{ASSUMPTIONS_FILENAME}, `- <what> (<stage>): assumed <value>; alternative <other>; "
     "change it in <file or setting>`, for a human to confirm at the end. Leave a decision "
     "open, or stop, only when reversing it after the feature is built would mean redoing "
-    "work: technology, the data model, security, privacy, tenancy, money, irreversible "
-    "actions, production."
+    f"work: {REDO_IF_CHANGED}."
 )
-"""The user answered most of the harness's questions with "carry on"; a value
-that can be edited later is assumed and listed for the end review instead."""
 
 FIX_AGENT_GIT_AND_EXTERNAL_SYSTEM_GUARDRAILS = (
     "- No agent may rewrite git history or forge commit metadata — no `GIT_AUTHOR_DATE`/"

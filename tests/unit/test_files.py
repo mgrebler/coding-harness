@@ -111,6 +111,13 @@ class TestFixUpGuidance(unittest.TestCase):
         for costly in ("technology", "data model", "Pending Human Approvals"):
             self.assertIn(costly, text)
 
+    def test_the_pipeline_agents_and_a_fix_up_session_get_the_same_lists(self):
+        from agent_common.driving_agent import ASSUME_CHEAP_CHOICES
+
+        for text in (files.fix_up_guidance(Path("specs/012-foo")), ASSUME_CHEAP_CHOICES):
+            self.assertIn(files.CHEAP_TO_CHANGE, text)
+            self.assertIn(files.REDO_IF_CHANGED, text)
+
 
 class TestRequireFiles(unittest.TestCase):
     def test_all_present_does_not_exit(self):
