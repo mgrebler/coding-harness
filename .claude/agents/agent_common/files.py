@@ -146,6 +146,18 @@ def read_required(owner: str, *paths: Path) -> list[str]:
     return [read_file(p) for p in paths]
 
 
+def feature_constitution(spec_dir: Path) -> str:
+    """constitution.md as the stages after the plan see it for this feature."""
+    return with_accepted_amendments(read_file(CONSTITUTION_PATH), spec_dir)
+
+
+def read_feature_files(owner: str, spec_dir: Path, *names: str) -> list[str]:
+    """feature_constitution, then spec_dir's named files, exiting via
+    require_files if any is missing."""
+    require_files(owner, CONSTITUTION_PATH, *(spec_dir / n for n in names))
+    return [feature_constitution(spec_dir), *(read_file(spec_dir / n) for n in names)]
+
+
 def require_files(name: str, *paths: Path) -> None:
     """Exit(1) with a standard error message if any of paths is missing. Used by standalone critic scripts."""
     for p in paths:

@@ -60,12 +60,11 @@ from agent_common.driving_agent import (
     HUMAN_REVIEW_ATTESTATION_GUARDRAIL,
 )
 from agent_common.files import (
-    CONSTITUTION_PATH,
+    feature_constitution,
     read_file,
     read_memory,
     read_optional,
     require_spec_files,
-    with_accepted_amendments,
     write_file,
 )
 from agent_common.followup import record_non_blocking_concerns
@@ -856,7 +855,7 @@ async def run(feature: str):
     baseline_dirty = stage_dirty_baseline(spec_dir, "ch-4-implement", git.dirty_files)
     base = stage_start_commit(spec_dir, "ch-4-implement", git.head_commit)
 
-    constitution = with_accepted_amendments(read_file(CONSTITUTION_PATH), spec_dir)
+    constitution = feature_constitution(spec_dir)
     agents_constitution = ollama.agent_constitution("implement", spec_dir)
     spec = read_file(spec_dir / "spec.md")
     plan = read_file(spec_dir / "plan.md")

@@ -45,10 +45,9 @@ from agent_common.driving_agent import (
     HUMAN_REVIEW_ATTESTATION_GUARDRAIL,
 )
 from agent_common.files import (
-    CONSTITUTION_PATH,
+    feature_constitution,
     read_file,
     require_spec_files,
-    with_accepted_amendments,
 )
 from agent_common.preflight_checks import (
     discard_accepted_format_findings,
@@ -236,7 +235,7 @@ async def run(feature: str):
 
     force_regen = preflight(spec_dir, feature)
 
-    constitution = with_accepted_amendments(read_file(CONSTITUTION_PATH), spec_dir)
+    constitution = feature_constitution(spec_dir)
     agents_constitution = ollama.agent_constitution("tasks", spec_dir)
     spec = read_file(spec_dir / "spec.md")
     plan = read_file(spec_dir / "plan.md")

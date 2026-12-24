@@ -17,13 +17,12 @@ Exit codes:
 from pathlib import Path
 
 from agent_common.files import (
-    CONSTITUTION_PATH,
     MEMORY_DIR,
     format_directory_tree,
     read_changed_source_files,
     read_directory_tree,
+    read_feature_files,
     read_required,
-    with_accepted_amendments,
 )
 from agent_common.git import get_changed_files
 from agent_common.ollama import run_local_critic_cli
@@ -204,13 +203,12 @@ Rules:
 
 def main():
     def _build(spec_dir: Path, iteration: int) -> str:
-        constitution, documentation_principles, spec, plan, tasks = read_required(
-            "ch-5-docs-critic",
-            CONSTITUTION_PATH,
-            MEMORY_DIR / "documentation-principles.md",
-            *(spec_dir / name for name in ("spec.md", "plan.md", "tasks.md")),
+        constitution, spec, plan, tasks = read_feature_files(
+            "ch-5-docs-critic", spec_dir, "spec.md", "plan.md", "tasks.md"
         )
-        constitution = with_accepted_amendments(constitution, spec_dir)
+        (documentation_principles,) = read_required(
+            "ch-5-docs-critic", MEMORY_DIR / "documentation-principles.md"
+        )
 
         baseline_tree = format_directory_tree(
             read_directory_tree(spec_dir / "ch-5-docs-baseline"),

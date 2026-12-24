@@ -58,11 +58,10 @@ from agent_common.driving_agent import (
     HUMAN_REVIEW_ATTESTATION_GUARDRAIL,
 )
 from agent_common.files import (
-    CONSTITUTION_PATH,
     MEMORY_DIR,
+    feature_constitution,
     read_file,
     require_spec_files,
-    with_accepted_amendments,
 )
 from agent_common.resume_state import (
     apply_escalation_review,
@@ -189,7 +188,7 @@ async def run(feature: str):
     # than be excluded as pre-existing drift. See FOLLOWUP_HARNESS.md Bug 4.
     baseline_dirty = [p for p in git.dirty_files() if not _is_own_output(p, spec_dir)]
 
-    constitution = with_accepted_amendments(read_file(CONSTITUTION_PATH), spec_dir)
+    constitution = feature_constitution(spec_dir)
     agents_constitution = ollama.agent_constitution("docs", spec_dir)
     documentation_principles = read_file(MEMORY_DIR / "documentation-principles.md")
     spec = read_file(spec_dir / "spec.md")

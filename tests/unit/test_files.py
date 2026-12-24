@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / ".claude/agents"))
 from agent_common import files
@@ -83,6 +83,20 @@ class TestWithAcceptedAmendments(unittest.TestCase):
             self._with(self.PLAN.replace("- Constitution", "None.\n- Note")), "CONSTITUTION"
         )
         self.assertEqual(self._with(), "CONSTITUTION")
+
+    def test_critics_read_the_constitution_with_the_amendments(self):
+        with tempfile.TemporaryDirectory() as d:
+            spec_dir = Path(d) / "specs" / "012-foo"
+            spec_dir.mkdir(parents=True)
+            (spec_dir / "plan.md").write_text(self.PLAN)
+            constitution = Path(d) / "constitution.md"
+            constitution.write_text("CONSTITUTION")
+            with patch.object(files, "CONSTITUTION_PATH", constitution):
+                text, plan = files.read_feature_files("critic", spec_dir, "plan.md")
+                with self.assertRaises(SystemExit):
+                    files.read_feature_files("critic", spec_dir, "tasks.md")
+        self.assertIn("CloudFront also proxies /trpc/*", text)
+        self.assertEqual(plan, self.PLAN)
 
 
 class TestDecisionsToConfirm(unittest.TestCase):

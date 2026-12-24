@@ -18,12 +18,10 @@ import re
 from pathlib import Path
 
 from agent_common.files import (
-    CONSTITUTION_PATH,
     read_changed_source_files,
+    read_feature_files,
     read_memory,
     read_optional,
-    read_required,
-    with_accepted_amendments,
 )
 from agent_common.git import get_changed_files
 from agent_common.ollama import run_local_critic_cli
@@ -233,12 +231,9 @@ Rules:
 
 def main():
     def _build(spec_dir: Path, iteration: int) -> str:
-        constitution, spec, plan, tasks = read_required(
-            "ch-4-implement-critic",
-            CONSTITUTION_PATH,
-            *(spec_dir / name for name in ("spec.md", "plan.md", "tasks.md")),
+        constitution, spec, plan, tasks = read_feature_files(
+            "ch-4-implement-critic", spec_dir, "spec.md", "plan.md", "tasks.md"
         )
-        constitution = with_accepted_amendments(constitution, spec_dir)
         architecture = read_memory("architecture")
         contracts = read_contracts(spec_dir)
         data_model = read_optional(spec_dir / "data-model.md", "(data-model.md not found)")
