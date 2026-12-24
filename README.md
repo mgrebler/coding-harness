@@ -719,8 +719,8 @@ For the commit at HEAD, `ch_6_validate_auto.py`:
 6. Checks the report: every scenario covered once, a recording on disk for every PASS/FAIL (its
    own `<id>.webm`, or the shared video its `recording` field names), and a recording and
    description for every setup step. An incomplete report gets one retry; still incomplete escalates.
-7. If the project sets `probe_commands` and scenarios are BLOCKED, runs the operator phase (see
-   § Probe commands) to settle the ones a browser can't see. Manual checks are left out.
+7. If scenarios are BLOCKED, runs the operator phase (see § Operator phase) to settle the ones
+   a browser can't see, with a guarded shell. Manual checks are left out.
 8. Posts the report as a PR comment (once per commit). With `fix_rounds` set, FAIL verdicts first
    go to the fix loop (see § Fix loop). Any FAIL/BLOCKED left writes
    `specs/NNN-feature/ch-6-validate-escalation.md` and exits non-zero. Manual checks don't count:
@@ -776,8 +776,9 @@ report and, unless a `lock_command` is set, the cached deploy URL; `auth_command
 | `commit_trailer` | no (`Co-Authored-By: Claude <noreply@anthropic.com>`) | Trailer on the fixtures commit; `""` for none. |
 | `disposable_account` | no (`false`) | Set when `auth_command` signs in an account made for this run alone. The agent may then sign out, end sessions or replay credentials for scenarios about them, and gets a `sign_in_again` tool that re-runs `auth_command` for the scenarios after. If `auth_command` makes a new account each time, data created before is in the old one, so the agent runs session-ending scenarios last. |
 | `ignore_untracked` | no | Globs (`*` crosses `/`) for untracked files that don't stop the stage, e.g. `["*.md"]` for notes in the checkout. Changes to tracked files always stop it. |
-| `probe_commands` | no | Named commands the operator agent may run, as `{"<name>": {"command": "...", "description": "..."}}`. See § Probe commands. |
-| `probe_max_turns` | no (150) | Turn budget for the operator agent. |
+| `probe_commands` | no | Optional helper commands for the operator agent, as `{"<name>": {"command": "...", "description": "..."}}`. See § Operator phase. |
+| `probe_max_turns` | no (scaled to the group) | Turn budget for each operator agent. |
+| `operator_forbidden` | no | Regular expressions for commands the operator agent must never run, such as your production profile or account id: `["--profile\\s+prod", "123456789012"]`. See § Operator phase. |
 | `action_commands` | no | Named commands the browser agent may run mid-scenario, same shape as `probe_commands`. See § Action commands. |
 | `fix_rounds` | no (0) | How many times FAIL verdicts go to the fix agent before escalating. See § Fix loop. |
 
@@ -849,45 +850,53 @@ Drafted fixtures are pushed with the branch before anyone has reviewed them. The
 comment says when the validated fixtures are still the agent's draft, so review them along with
 the recordings. Deleting the directory makes the next run draft them again.
 
-### Probe commands
+### Operator phase
 
 Many scenarios have outcomes no browser can see: a database row, a log line, a queue message, an
-alarm. Without help the validation agent marks them BLOCKED and a human checks them afterwards.
-`probe_commands` lets an operator agent check them instead:
+alarm, a scheduled job, a CI check. The browser agent marks them BLOCKED. Then, one fresh agent per
+scenario group, the operator agent settles them the way you would from a terminal. It has a shell
+(`Bash`) with the environment ch-6 runs in, so your development credentials, plus the
+`VALIDATION_*` variables, and it can read the repository (runbooks, infrastructure code, CI
+config). It writes only in the run directory. 103's and 104's reports had 25 of 27 and 32 of 34
+scenarios BLOCKED "needs operator access" when this phase could only run fixed commands.
+
+The harness saves every shell command and its output as `probe-<n>.txt` and tells the agent the
+path. A PASS or FAIL from this phase must name `"method": "probe"` and cite at least one of those
+transcripts. The harness keeps only rewrites of BLOCKED entries that pass that check, so the agent
+can't change a browser verdict. What only you can do, it marks as a manual check with steps (see
+below). Its FAILs go to the fix loop like a browser FAIL.
+
+What it may not do is enforced, not just asked:
+
+- A hook refuses git commands that change anything (commit, push, checkout, reset, stash, …),
+  `gh pr|release|repo|workflow|issue|secret|variable` commands, `cdk`/`terraform`/`pulumi`
+  deploys and destroys, CloudFormation stack changes, the project's `deploy_command`,
+  `lock_command` and `unlock_command`, the Docker commands the harness's Docker guard blocks, and
+  anything matching `operator_forbidden`.
+- After each group, ch-6 compares HEAD and `git status` with their state before the phase. Any
+  change escalates ("Operator Phase Changed the Repository"), and nothing is reverted.
+- The prompt limits it to development and preview environments, and to the test account and the
+  data this run created, and tells it to undo any fault it injects.
+
+Set `operator_forbidden` for your production profile, account id or hostnames: the shell has
+whatever credentials the environment ch-6 runs in has. A project whose governance says validation
+"only drives a browser" needs to amend that.
+
+`probe_commands` are optional helpers the agent also gets, as a `run_probe(name, args)` tool:
 
 ```json
 "probe_commands": {
   "query": {
     "command": "pnpm --filter validation run query",
     "description": "Read-only SQL against the test account's data. Args: one SQL statement."
-  },
-  "logs": {
-    "command": "pnpm --filter validation run logs",
-    "description": "Log lines for a function. Args: function name, minutes back."
   }
 }
 ```
 
-After the browser agent's report checks out, the operator agent gets the BLOCKED entries, the
-spec, the seeded data and each probe's `description`. It has no browser and no shell, and can only
-read and write in the run directory. Its one tool, `run_probe(name, args)`, runs the named
-`command` with the agent's arguments appended, each shell-quoted, with the same environment as the
-other commands plus `VALIDATION_BASE_URL` and a 2-minute limit. The harness saves each run's
-command line, exit status and output as `probe-<n>.txt`. A probe-based PASS or FAIL must name
-`"method": "probe"` and cite at least one of those transcripts. The harness keeps only rewrites of
-BLOCKED entries that pass that check, so the agent can't change a browser verdict.
-
-The commands are the safety boundary, so write them for it:
-
-- **Read-only unless the description says otherwise.** Use a read-only database role or a
-  read-only transaction, not just a prompt rule. A command that does write (e.g. delivering a
-  fixture email) should say so and be scoped to the test account.
-- **Scoped to the test account.** The agent chooses the arguments, so a query command should
-  confine itself to the test account's data rather than trust the SQL it's given.
-- **No secrets in the output.** The agent reads it, and it's saved under the run directory.
-
-A project whose governance says the validation agent "only drives a browser" needs to amend that
-before configuring probes.
+Each runs the named `command` with the agent's arguments appended, each shell-quoted, with the
+same environment as the other commands plus `VALIDATION_BASE_URL` and a 2-minute limit, and is
+saved as a `probe-<n>.txt` transcript too. Keep them read-only unless the description says
+otherwise, scoped to the test account, and without secrets in the output.
 
 ### Members
 

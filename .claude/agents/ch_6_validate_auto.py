@@ -34,9 +34,10 @@ What this stage does, for the commit at HEAD:
      writing one verdict per scenario to report.json: a fresh agent per user
      story, then one for the criteria and quickstart. Each first checks the
      preview is fit to validate on, and stops with a setup_problem if not.
-  5. When the project sets validation.probe_commands, has an operator agent
-     settle BLOCKED scenarios with those commands (its only tool), citing
-     the transcripts the harness saves for each probe.
+  5. Has an operator agent, one per scenario group, settle what the browser
+     left BLOCKED with a guarded shell (no repository changes, deploys or
+     operator_forbidden commands), citing the transcripts the harness saves
+     for each command. probe_commands are optional helpers.
   6. Checks that report deterministically, posts it as one PR comment, and
      escalates any FAIL/BLOCKED scenario for a human — after, when
      validation.fix_rounds is set and the PR is still a draft, letting a fix
@@ -89,7 +90,7 @@ from claude_agent_sdk import (
     tool,
 )
 
-from agent_common import github_pr, local_agent_loop, ollama, pipeline_status, usage
+from agent_common import docker_guard, github_pr, local_agent_loop, ollama, pipeline_status, usage
 from agent_common import validation_report as vr
 from agent_common.console import (
     SessionLimitError,
@@ -241,6 +242,19 @@ def _config_type_problem(config: dict) -> str | None:
     rounds = config.get("fix_rounds", 0)
     if not (isinstance(rounds, int) and not isinstance(rounds, bool) and rounds >= 0):
         return "validation.fix_rounds must be a whole number (0 turns the fix loop off)."
+    return _operator_forbidden_problem(config.get("operator_forbidden"))
+
+
+def _operator_forbidden_problem(patterns) -> str | None:
+    if patterns is None:
+        return None
+    if not (isinstance(patterns, list) and all(isinstance(p, str) for p in patterns)):
+        return "validation.operator_forbidden must be a list of regular expressions."
+    for pattern in patterns:
+        try:
+            re.compile(pattern)
+        except re.error as e:
+            return f"validation.operator_forbidden: {pattern!r} is not a valid pattern ({e})."
     return None
 
 
@@ -1305,9 +1319,9 @@ async def produce_report(
             report, group, instructions(group), config, servers, spec_dir, feature, sha,
             base_url, run_dir, restart_session,
         )  # fmt: skip
-    if operator_pending(config, report):
+    if operator_pending(report):
         report = await run_operator_phase(
-            config, command_env, spec, seeded, scenarios, run_dir, report
+            config, command_env, spec, seeded, scenarios, run_dir, report, spec_dir, feature, sha
         )
     return report
 
@@ -1404,12 +1418,8 @@ def _escalate_setup_problem(
     )
 
 
-def operator_pending(config: dict, report: dict) -> bool:
-    return bool(
-        config.get("probe_commands")
-        and report.get("operator_phase") != "done"
-        and vr.blocked(report)
-    )
+def operator_pending(report: dict) -> bool:
+    return report.get("operator_phase") != "done" and bool(vr.blocked(report))
 
 
 def _next_transcript(run_dir: Path, prefix: str) -> Path:
@@ -1483,7 +1493,12 @@ def operator_instructions(
     commands: dict, blocked_entries: list[dict], spec: str, seeded: str, run_dir: Path, notes: str
 ) -> str:
     run_path = run_dir.resolve()
-    probes = _command_list(commands)
+    probes = (
+        f"--- PROJECT PROBE COMMANDS (the `run_probe` tool; use them where they fit) ---\n"
+        f"{_command_list(commands)}\n\n"
+        if commands
+        else ""
+    )
     entries = json.dumps(blocked_entries, indent=2)
     project_notes = f"--- PROJECT NOTES ---\n{notes.strip()}\n\n" if notes.strip() else ""
     seeded_data = (
@@ -1491,35 +1506,153 @@ def operator_instructions(
     )
     return f"""You are the Operator Agent for a spec-kit project. A browser agent has validated a
 feature on a deployed preview, and the scenarios below came back BLOCKED: their outcome isn't
-visible in a browser (a database row, a log line, a queue, an alarm). You check them the way an
-operator would, with the project's probe commands. You have no browser and no shell: your only
-way to look at the system is the `run_probe` tool.
+visible in a browser. You settle them the way an operator with a shell on this project would:
+read logs, metrics and alarms; query the database or a queue; invoke a scheduled job or worker
+instead of waiting for it; send a synthetic input; read CI runs or the repository for
+build-time criteria. You have a shell (Bash) with the project's development credentials, and
+can read the repository.
 
---- PROBE COMMANDS ---
-{probes}
-
---- SPEC ---
+{probes}--- SPEC ---
 {spec}
 
 {seeded_data}--- BLOCKED SCENARIOS (their entries in {run_path}/report.json) ---
 {entries}
 
 For each blocked scenario:
-- If probes can show its expected outcome, run them and decide. PASS only when the probe output
+- If you can observe its expected outcome, do it and decide. PASS only when command output
   itself shows every expected outcome; FAIL when it contradicts one. Rewrite the entry with
-  "verdict", "method": "probe", "steps" (the probes you ran and why), "observed" (what their
-  output showed), and "evidence" (the transcript path `run_probe` returned for each probe).
-- Otherwise leave it BLOCKED, updating "reason" if you learned more.
+  "verdict", "method": "probe", "steps" (the commands you ran and why), "observed" (what their
+  output showed), and "evidence": the transcript paths the harness reports after each command
+  ("Transcript: <path>"). Cite only those paths.
+- If only the user can check it (a physical device or native app, a real mailbox, a real
+  Apple/Google/email first sign-in, a physical action), keep it BLOCKED with "manual": true and
+  "check": {{"steps": ["<exact step: which device, app or site, which account, what to do>",
+  ...], "expected": "<what the user should see>"}}. Never stop to ask: everything for the user
+  goes in these checks, which they do at the end.
+- Otherwise leave it BLOCKED, updating "reason" with what you tried and what stopped you.
 Edit only these entries in report.json; leave every other entry, and "setup", unchanged.
 
 {project_notes}Rules:
-- Probes are for looking. Never use one to create, change or delete data unless its description
-  says that is what it does, and then only for the test account and data this run created.
-- Never report PASS for something the probe output doesn't show. An honest BLOCKED is useful;
-  a wrong PASS hides a bug from the human reviewer.
-- You do not fix anything. You only read and write files under {run_path}.
+- Development and preview environments only, never production. Act only on the test account
+  and the data this run created; read anything else, change nothing else.
+- Change no code and no repository state: no git commits, branch changes or file edits outside
+  {run_path}, no deploys, no infrastructure changes. A hook refuses such commands.
+- Inject a fault or send a synthetic input only in the documented way and scoped to this run's
+  data, and undo anything you change.
+- Never report PASS for something the output doesn't show. An honest BLOCKED is useful; a
+  wrong PASS hides a bug from the human reviewer.
 {HUMAN_REVIEW_ATTESTATION_GUARDRAIL}
 """
+
+
+_GIT_WRITE_RE = re.compile(
+    r"\bgit\s+(?:-[Cc]\s+\S+\s+|-\S+\s+)*(?:commit|push|reset|checkout|switch|restore|rebase|"
+    r"merge|stash|clean|tag|cherry-pick|revert|am|apply|add|rm|mv|worktree|update-ref|"
+    r"filter-branch|config|branch\s+-[dDmMf])\b"
+)
+_GH_WRITE_RE = re.compile(r"\bgh\s+(?:pr|release|repo|workflow|issue|secret|variable|label)\b")
+_INFRA_WRITE_RE = re.compile(
+    r"\b(?:cdk|terraform|pulumi)\b[^|;&]*\b(?:deploy|destroy|apply|up)\b"
+    r"|\bcloudformation\s+(?:deploy|delete-stack|update-stack|create-stack)\b"
+)
+
+
+def operator_refusal(config: dict, command: str) -> str | None:
+    """Why the operator agent may not run command, or None. It gets a shell
+    with the project's credentials, so what it must never do is enforced here,
+    not only asked in its prompt."""
+    if _GIT_WRITE_RE.search(command) or _GH_WRITE_RE.search(command):
+        return "The operator phase may not change the repository or GitHub."
+    if _INFRA_WRITE_RE.search(command):
+        return "The operator phase may not deploy or change infrastructure."
+    for key in ("deploy_command", "lock_command", "unlock_command"):
+        project_command = str(config.get(key) or "").strip()
+        if project_command and re.search(
+            rf"(?<![\w-]){re.escape(project_command)}(?![\w-])", command
+        ):
+            return f"The operator phase may not run the project's {key}."
+    if reason := docker_guard.check(command):
+        return reason
+    for pattern in config.get("operator_forbidden") or []:
+        if re.search(pattern, command):
+            return f"This project forbids commands matching {pattern!r} (validation.operator_forbidden)."
+    return None
+
+
+def _operator_bash_guard(config: dict):
+    async def hook(input_data: dict, tool_use_id, context) -> dict:
+        command = (input_data.get("tool_input") or {}).get("command") or ""
+        if (reason := operator_refusal(config, command)) is None:
+            return {}
+        log(f"Refused operator command: {command[:120]}")
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            }
+        }
+
+    return hook
+
+
+def _operator_transcript_hook(run_dir: Path):
+    """Save every shell command the operator agent runs, with its output, as a
+    probe transcript, and tell the agent its path: its evidence is what the
+    harness recorded, not its own account."""
+
+    async def hook(input_data: dict, tool_use_id, context) -> dict:
+        command = (input_data.get("tool_input") or {}).get("command") or ""
+        response = input_data.get("tool_response")
+        if isinstance(response, dict):
+            output = f"{response.get('stdout') or ''}{response.get('stderr') or ''}"
+        else:
+            output = str(response or "")
+        transcript = _next_transcript(run_dir, "probe")
+        write_file(transcript, f"$ {command}\n{output}")
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": f"Transcript: {transcript}",
+            }
+        }
+
+    return hook
+
+
+async def run_operator_agent(
+    instructions: str,
+    task: str,
+    config: dict,
+    servers: dict,
+    run_dir: Path,
+    env: dict | None = None,
+) -> None:
+    options = ClaudeAgentOptions(
+        system_prompt=_system_prompt_file(run_dir, "operator-prompt.md", instructions),
+        tools=["Read", "Write", "Bash", "Glob", "Grep"],
+        allowed_tools=[
+            "Read", "Write", "Bash", "Glob", "Grep", *(f"mcp__{name}" for name in servers)
+        ],
+        mcp_servers=servers,
+        setting_sources=[],
+        model=ollama.load_claude_generation_model("validate"),
+        max_turns=config["max_turns"],
+        # The project's commands get these (base URL, storage state, feature); so do its shell's.
+        env={k: v for k, v in (env or {}).items() if k.startswith("VALIDATION_")},
+        hooks={
+            "PreToolUse": [
+                HookMatcher(matcher="Write", hooks=[_run_dir_scope_hook(run_dir)]),
+                HookMatcher(matcher="Bash", hooks=[_operator_bash_guard(config)]),
+            ],
+            "PostToolUse": [HookMatcher(matcher="Bash", hooks=[_operator_transcript_hook(run_dir)])],
+        },
+    )  # fmt: skip
+    await stream_query(query(prompt=task, options=options))
+
+
+def _repository_state() -> tuple[str, str]:
+    return _git("rev-parse", "HEAD"), _git("status", "--porcelain")
 
 
 async def run_operator_phase(
@@ -1530,43 +1663,71 @@ async def run_operator_phase(
     scenarios: list[vr.Scenario],
     run_dir: Path,
     report: dict,
+    spec_dir: Path,
+    feature: str,
+    sha: str,
 ) -> dict:
-    """Let the operator agent settle BLOCKED scenarios with the project's probe
-    commands. Only its PASS/FAIL/BLOCKED rewrites of BLOCKED entries that pass
-    the report checks are kept; everything else stays as the browser agent left it."""
-    pipeline_status.step("probing")
-    targets = vr.blocked(report)
-    log(f"Operator phase: {len(targets)} blocked scenario(s) to check with probes.")
-    commands = config["probe_commands"]
-    options = ClaudeAgentOptions(
-        system_prompt=_system_prompt_file(
-            run_dir,
-            "operator-prompt.md",
-            operator_instructions(
-                commands, targets, spec, seeded, run_dir, config.get("agent_notes", "")
-            ),
-        ),
-        tools=["Read", "Write"],
-        allowed_tools=["Read", "Write", PROBE_TOOL],
-        mcp_servers={"probes": command_server("probe_commands", commands, env, run_dir)},
-        setting_sources=[],
-        model=ollama.load_claude_generation_model("validate"),
-        max_turns=config.get("probe_max_turns", DEFAULT_PROBE_MAX_TURNS),
-        hooks={
-            "PreToolUse": [HookMatcher(matcher="Read|Write", hooks=[_run_dir_scope_hook(run_dir)])]
-        },
+    """Have the operator agent, with a guarded shell, settle what the browser
+    left BLOCKED, one fresh agent per scenario group. Only its rewrites of
+    BLOCKED entries that pass the report checks are kept; everything else stays
+    as the browser agent left it. 103 and 104 ended 25 of 27 and 32 of 34
+    BLOCKED "needs operator access" when this phase could only run fixed probes."""
+    pipeline_status.step("operator checks")
+    targets = {e["id"] for e in vr.blocked(report)}
+    log(f"Operator phase: {len(targets)} blocked scenario(s) to check.")
+    commands = config.get("probe_commands") or {}
+    servers = (
+        {"probes": command_server("probe_commands", commands, env, run_dir)} if commands else {}
     )
-    await stream_query(query(prompt="Check the blocked scenarios with probes.", options=options))
-    rewritten, _ = vr.load_report(run_dir / "report.json")
-    report = merge_operator_verdicts(report, rewritten, scenarios, run_dir)
+    before = _repository_state()
+    pending = [s for s in scenarios if s.id in targets]
+    for group in scenario_groups(pending):
+        ids = {s.id for s in group}
+        entries = [e for e in report["scenarios"] if e.get("id") in ids]
+        instructions = operator_instructions(
+            commands, entries, spec, seeded, run_dir, config.get("agent_notes", "")
+        )
+        group_config = {
+            **config,
+            "max_turns": config.get("probe_max_turns") or agent_max_turns(config, group),
+        }
+        task = f"Settle {', '.join(sorted(ids))} with operator checks."
+        try:
+            await run_operator_agent(instructions, task, group_config, servers, run_dir, env=env)
+        except ResultError as e:
+            if "maximum number of turns" not in str(e):
+                raise
+            log("The operator agent ran out of turns; keeping what it settled.")
+        if (after := _repository_state()) != before:
+            escalate(
+                spec_dir,
+                feature,
+                sha,
+                "Operator Phase Changed the Repository",
+                "The operator agent may only look and act on the preview's data, but the "
+                f"repository changed during its checks of {', '.join(sorted(ids))}. Nothing was "
+                f"reverted.\n\nHEAD before: {before[0]}\nHEAD after: {after[0]}\n\n"
+                f"git status before:\n```\n{before[1]}\n```\n"
+                f"git status after:\n```\n{after[1]}\n```",
+            )
+        rewritten, _ = vr.load_report(run_dir / "report.json")
+        report = merge_operator_verdicts(report, rewritten, scenarios, run_dir, ids)
+        write_file(run_dir / "report.json", json.dumps(report, indent=2) + "\n")
+    report = {**report, "operator_phase": "done"}
     write_file(run_dir / "report.json", json.dumps(report, indent=2) + "\n")
     return report
 
 
 def merge_operator_verdicts(
-    before: dict, after: dict | None, scenarios: list[vr.Scenario], run_dir: Path
+    before: dict,
+    after: dict | None,
+    scenarios: list[vr.Scenario],
+    run_dir: Path,
+    ids: set[str] | None = None,
 ) -> dict:
-    by_id = {s.id: s for s in scenarios}
+    """before with the operator agent's valid rewrites of its BLOCKED entries,
+    limited to ids (one scenario group) when given."""
+    by_id = {s.id: s for s in scenarios if ids is None or s.id in ids}
     rewritten = {
         e.get("id"): e
         for e in (after or {}).get("scenarios", [])
@@ -1587,8 +1748,8 @@ def merge_operator_verdicts(
             merged.append(candidate)
         else:
             merged.append(entry)
-    log(f"Operator phase settled {settled} of {len(vr.blocked(before))} blocked scenario(s).")
-    return {**before, "scenarios": merged, "operator_phase": "done"}
+    log(f"Operator checks settled {settled} of {len(by_id)} scenario(s).")
+    return {**before, "scenarios": merged}
 
 
 def _path_scope_hook(write_root: Path, read_roots: tuple[Path, ...]):
@@ -1927,7 +2088,7 @@ async def validate_head(config: dict, spec_dir: Path, feature: str, branch: str,
     log(f"{len(scenarios)} scenario(s) to validate: {', '.join(s.id for s in scenarios)}")
 
     pr = await open_pr(spec, feature, branch, spec_dir, run_dir)
-    if (report := finished_report(run_dir, scenarios)) and not operator_pending(config, report):
+    if (report := finished_report(run_dir, scenarios)) and not operator_pending(report):
         base_url = (run_dir / "base-url").read_text(encoding="utf-8").strip()
     else:
         carried = [] if full else carried_entries(spec_dir, sha, scenarios)

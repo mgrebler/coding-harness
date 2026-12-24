@@ -117,6 +117,13 @@ class TestPreflight(_ProjectCase):
         (self.spec_dir / "validation-fixtures" / "NONE").write_text("No email in this feature.\n")
         self._preflight()
 
+    def test_operator_forbidden_must_be_valid_patterns(self):
+        self._config({"validation": {**CONFIG, "operator_forbidden": ["prod(", "x"]}})
+        with self.assertRaises(SystemExit):
+            self._preflight()
+        self._config({"validation": {**CONFIG, "operator_forbidden": ["--profile prod"]}})
+        self._preflight()
+
     def test_probe_commands_need_a_command_and_description(self):
         self._config({"validation": {**CONFIG, "probe_commands": {"query": {"command": "q"}}}})
         with self.assertRaises(SystemExit):
@@ -447,6 +454,10 @@ class TestAgentNotes(unittest.TestCase):
         self.assertNotIn("PROJECT NOTES", self._instructions(""))
 
 
+async def _no_operator(*_args, **_kwargs):
+    pass
+
+
 class _RunCase(_ProjectCase):
     """End-to-end through run() with every external effect mocked."""
 
@@ -465,7 +476,7 @@ class _RunCase(_ProjectCase):
 
         return agent, calls
 
-    def _run(self, agent, config=CONFIG, git=None, draft=False, **run_args):
+    def _run(self, agent, config=CONFIG, git=None, draft=False, operator=None, **run_args):
         pr = {"number": 5, "url": "https://gh/pr/5", "body": "", "baseRefName": "main"}
         pr["isDraft"] = draft
         with (
@@ -484,6 +495,7 @@ class _RunCase(_ProjectCase):
             patch.object(va, "ensure_browser"),
             patch.object(va, "login", return_value=Path("s.json")),
             patch.object(va, "run_validation_agent", side_effect=agent),
+            patch.object(va, "run_operator_agent", side_effect=operator or _no_operator),
             patch.object(va.github_pr, "post_comment_once", return_value=True) as comment,
             patch.object(va, "post_usage_report") as self.usage_report,
             patch.object(va, "log"),
@@ -636,46 +648,149 @@ BLOCKED_REPORT = {
 
 
 class TestOperatorPhase(_RunCase):
-    def _operator(self, verdict, cite_transcript=True):
-        """A fake operator agent that runs a real probe and rewrites the entry."""
+    """103 and 104 ended 25 of 27 and 32 of 34 BLOCKED "needs operator access":
+    the operator phase could only run fixed probes, and settled none."""
+
+    def _operator(self, verdict, cite_transcript=True, ids=("US1-AS1",)):
+        """A fake operator agent that runs a command through the transcript hook
+        and rewrites the entries."""
         run_dir = self.spec_dir / "validation" / SHA[:12]
-        self.queries = []
+        self.operator_calls = []
 
-        async def stream(_query):
-            transcript, output = va.run_probe("echo", ["saved row 1"], dict(os.environ), run_dir)
-            self.queries.append(output)
-            entry = {
-                "id": "US1-AS1",
-                "verdict": verdict,
-                "method": "probe",
-                "observed": "the row is saved",
-                "evidence": [str(transcript)] if cite_transcript else [],
-            }
-            (run_dir / "report.json").write_text(json.dumps({"scenarios": [entry]}))
+        async def operator(instructions, task, config, servers, run_dir_arg, **_):
+            self.operator_calls.append(task)
+            hook = va._operator_transcript_hook(run_dir)
+            result = await hook(
+                {
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "aws logs filter-log-events"},
+                    "tool_response": {"stdout": "saved row 1", "stderr": ""},
+                },
+                None,
+                None,
+            )
+            transcript = result["hookSpecificOutput"]["additionalContext"].split(": ", 1)[1]
+            report = json.loads((run_dir / "report.json").read_text())
+            for entry in report["scenarios"]:
+                if entry["id"] in ids and entry["id"] in task:
+                    entry.update(
+                        verdict=verdict,
+                        method="probe",
+                        observed="the row is saved",
+                        evidence=[transcript] if cite_transcript else [],
+                    )
+            (run_dir / "report.json").write_text(json.dumps(report))
 
-        return patch.multiple(va, stream_query=stream, query=lambda **_: None)
+        return operator
 
-    def test_probe_verdict_settles_a_blocked_scenario(self):
-        with self._operator("PASS"):
-            exited, _, _, comment = self._run(self._agent_writing(BLOCKED_REPORT)[0], PROBES)
+    def test_operator_verdict_settles_a_blocked_scenario_without_probes(self):
+        exited, _, _, comment = self._run(
+            self._agent_writing(BLOCKED_REPORT)[0], operator=self._operator("PASS")
+        )
         self.assertIsNone(exited)
-        self.assertIn("saved row 1", self.queries[0])
-        report = json.loads((self.spec_dir / "validation" / SHA[:12] / "report.json").read_text())
+        run_dir = self.spec_dir / "validation" / SHA[:12]
+        report = json.loads((run_dir / "report.json").read_text())
         self.assertEqual(report["scenarios"][0]["verdict"], "PASS")
         self.assertEqual(report["operator_phase"], "done")
+        self.assertIn("saved row 1", (run_dir / "probe-1.txt").read_text())
         self.assertIn("probe: ", comment.call_args[0][1])
 
-    def test_probe_verdict_without_a_transcript_is_discarded(self):
-        with self._operator("PASS", cite_transcript=False):
-            exited, *_ = self._run(self._agent_writing(BLOCKED_REPORT)[0], PROBES)
+    def test_operator_verdict_without_a_transcript_is_discarded(self):
+        exited, *_ = self._run(
+            self._agent_writing(BLOCKED_REPORT)[0],
+            operator=self._operator("PASS", cite_transcript=False),
+        )
         self.assertEqual(exited, 1)
         self.assertIn("US1-AS1** BLOCKED", (self.spec_dir / va.ESCALATION_FILENAME).read_text())
 
-    def test_not_run_without_probe_commands(self):
-        with self._operator("PASS"):
-            exited, *_ = self._run(self._agent_writing(BLOCKED_REPORT)[0])
+    def test_each_scenario_group_gets_its_own_operator_agent(self):
+        (self.spec_dir / "spec.md").write_text(
+            SPEC + "\n### User Story 2 - Share (Priority: P2)\n\n**Acceptance Scenarios**:\n\n"
+            "1. **Given** a saved search, **When** I share it, **Then** it is sent\n"
+        )
+        blocked = {
+            "scenarios": [
+                {"id": "US1-AS1", "verdict": "BLOCKED", "reason": "needs operator access"},
+                {"id": "US2-AS1", "verdict": "BLOCKED", "reason": "needs operator access"},
+            ]
+        }
+        operator = self._operator("PASS", ids=("US1-AS1", "US2-AS1"))
+        self.assertIsNone(self._run(self._agent_writing(blocked, blocked)[0], operator=operator)[0])
+        self.assertEqual(len(self.operator_calls), 2)
+
+    def test_a_changed_repository_escalates(self):
+        state = {"dirty": False}
+
+        def git(*args):
+            if args == ("rev-parse", "HEAD"):
+                return SHA
+            if args[:1] == ("status",):
+                return " M src/app.ts" if state["dirty"] else ""
+            return FEATURE
+
+        async def editing_operator(*_args, **_kwargs):
+            state["dirty"] = True
+
+        exited, *_ = self._run(
+            self._agent_writing(BLOCKED_REPORT)[0], git=git, operator=editing_operator
+        )
         self.assertEqual(exited, 1)
-        self.assertEqual(self.queries, [])
+        escalation = (self.spec_dir / va.ESCALATION_FILENAME).read_text()
+        self.assertIn("src/app.ts", escalation)
+
+    def test_only_manual_checks_left_skips_the_phase(self):
+        manual = {
+            "scenarios": [
+                {
+                    "id": "US1-AS1",
+                    "verdict": "BLOCKED",
+                    "reason": "needs an iPhone",
+                    "manual": True,
+                    "check": {"steps": ["Open the app on an iPhone"], "expected": "It opens"},
+                }
+            ]
+        }
+        operator = self._operator("PASS")
+        self.assertIsNone(self._run(self._agent_writing(manual)[0], operator=operator)[0])
+        self.assertEqual(self.operator_calls, [])
+
+
+GUARDED = {**LOCKED, "operator_forbidden": [r"--profile\s+prod"]}
+
+
+class TestOperatorGuards(unittest.TestCase):
+    def _decide(self, command):
+        hook = va._operator_bash_guard(GUARDED)
+        result = asyncio.run(
+            hook({"tool_name": "Bash", "tool_input": {"command": command}}, 1, None)
+        )
+        return "deny" if result else "allow"
+
+    def test_changes_to_the_repository_deploys_and_red_lines_are_refused(self):
+        for command in (
+            "git commit -am fix",
+            "git push origin HEAD",
+            "git -C . checkout main",
+            "cd infra && npx cdk deploy --all",
+            "terraform destroy",
+            "deploy",
+            "pnpm lock && unlock",
+            "aws logs tail x --profile  prod",
+            "gh pr merge 5",
+        ):
+            with self.subTest(command):
+                self.assertEqual(self._decide(command), "deny")
+
+    def test_looking_is_allowed(self):
+        for command in (
+            "aws logs filter-log-events --log-group-name /aws/lambda/dev-api",
+            "git log --oneline -5",
+            "git diff HEAD~1 -- src/",
+            "gh run list --limit 3",
+            "psql -c 'select 1'",
+        ):
+            with self.subTest(command):
+                self.assertEqual(self._decide(command), "allow")
 
 
 class TestMergeOperatorVerdicts(unittest.TestCase):
