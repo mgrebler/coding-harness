@@ -105,6 +105,7 @@ from agent_common.driving_agent import (
 )
 from agent_common.files import (
     decisions_to_confirm,
+    fix_up_guidance,
     read_file,
     read_optional,
     require_spec_files,
@@ -1132,7 +1133,8 @@ def escalate(spec_dir: Path, feature: str, sha: str, title: str, body: str) -> N
         "`python .claude/agents/ch_6_validate_auto.py`. A new commit re-validates only the "
         "scenarios this one didn't pass, unless spec.md or quickstart.md changed; add "
         "`--full` to validate them all. If the verdict itself is wrong, delete "
-        f"`specs/{feature}/validation/{sha[:12]}/` and re-run to validate this commit again.\n",
+        f"`specs/{feature}/validation/{sha[:12]}/` and re-run to validate this commit again.\n\n"
+        f"{fix_up_guidance(spec_dir)}\n",
     )
     log(f"Human review required → {path}")
     sys.exit(1)

@@ -54,3 +54,13 @@ only processes remaining unchecked tasks.
 - Does not implement any feature logic directly — that is done by the implementation subagent
 - Does not implement critic or quality review logic — that lives in ch_4_implement_auto.py and its subagents
 - Does not push to remote or open a pull request
+
+## When it stops
+
+When the script exits non-zero (a WAITING stop or an escalation), it prints what to fix.
+While fixing it up, decide anything cheap to change later yourself (a setting or environment
+variable's value, a threshold, limit or timeout, copy, a name, a default) and record each
+choice as a bullet in `specs/$FEATURE/assumptions.md`; it is listed for the user to confirm
+at the end of the pipeline. Ask the user only about what would mean redoing work: technology,
+the data model, security, privacy, tenancy, money, irreversible actions, production, and
+amendments under Pending Human Approvals.

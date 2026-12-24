@@ -104,6 +104,14 @@ class TestDecisionsToConfirm(unittest.TestCase):
             self.assertEqual(files.decisions_to_confirm(Path(d)), "")
 
 
+class TestFixUpGuidance(unittest.TestCase):
+    def test_assume_cheap_details_and_ask_only_about_redoing_work(self):
+        text = files.fix_up_guidance(Path("specs/012-foo"))
+        self.assertIn("specs/012-foo/assumptions.md", text)
+        for costly in ("technology", "data model", "Pending Human Approvals"):
+            self.assertIn(costly, text)
+
+
 class TestRequireFiles(unittest.TestCase):
     def test_all_present_does_not_exit(self):
         with tempfile.TemporaryDirectory() as d:

@@ -178,13 +178,33 @@ class TestRunCli(unittest.TestCase):
             with (
                 patch.object(sys, "argv", ["ch_4_implement_auto.py", "--feature", "foo"]),
                 patch.object(critic_loop.asyncio, "run", side_effect=SystemExit(code)),
+                patch.object(critic_loop.pipeline_status, "bind"),
                 patch.object(critic_loop.pipeline_status, "step") as step,
+                patch.object(critic_loop.console, "make_logger") as make_logger,
                 self.assertRaises(SystemExit) as cm,
             ):
                 critic_loop.run_cli("ch-4-implement-auto", "Implement", MagicMock())
             self.assertEqual(cm.exception.code, code)
+            logged = "\n".join(str(c.args[0]) for c in make_logger.return_value.call_args_list)
+            self.assertEqual("specs/foo/assumptions.md" in logged, waiting)
             steps = [c.args[0] for c in step.call_args_list]
             self.assertEqual(pipeline_status.WAITING in steps, waiting)
+
+
+class TestWriteEscalation(unittest.TestCase):
+    def test_tells_a_fix_up_session_what_to_assume(self):
+        with tempfile.TemporaryDirectory() as d:
+            spec_dir = Path(d)
+            with (
+                patch.object(critic_loop.pipeline_status, "step"),
+                patch.object(critic_loop.rstate, "build_review_history", return_value="h"),
+                self.assertRaises(SystemExit),
+            ):
+                critic_loop.write_escalation(
+                    spec_dir, "foo", "x-escalation.md", "x", [], 3, "T", "S", "A",
+                    log_fn=lambda _m: None,
+                )  # fmt: skip
+            self.assertIn(f"{spec_dir}/assumptions.md", (spec_dir / "x-escalation.md").read_text())
 
 
 def _write_result(spec_dir, prefix, iteration, status, **extra):

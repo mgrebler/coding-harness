@@ -78,3 +78,13 @@ commit carries forward the last validated commit's PASS verdicts and validates t
 - Does not merge, and commits only fixtures and, with `fix_rounds` set, fix-loop commits
 - Does not mark the PR ready for review — a human does that after watching the recordings
 - Does not upload recordings anywhere — the PR comment lists their local paths
+
+## When it stops
+
+When the script exits non-zero (a WAITING stop or an escalation), it prints what to fix.
+While fixing it up, decide anything cheap to change later yourself (a setting or environment
+variable's value, a threshold, limit or timeout, copy, a name, a default) and record each
+choice as a bullet in `specs/$FEATURE/assumptions.md`; it is listed for the user to confirm
+at the end of the pipeline. Ask the user only about what would mean redoing work: technology,
+the data model, security, privacy, tenancy, money, irreversible actions, production, and
+amendments under Pending Human Approvals.

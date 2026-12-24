@@ -81,6 +81,14 @@ class TestAssumeCheapChoices(unittest.TestCase):
                 source = (AGENTS_DIR / f"{stage}_auto.py").read_text(encoding="utf-8")
                 self.assertIn("{ASSUME_CHEAP_CHOICES}", source)
 
+    def test_every_pipeline_skill_tells_the_session_how_to_fix_up_a_stop(self):
+        """A session fixing up after a stop asked the user values it could have assumed."""
+        skills = sorted((AGENTS_DIR.parent / "skills").glob("ch-*auto/SKILL.md"))
+        self.assertEqual(len(skills), 7)
+        for skill in skills:
+            with self.subTest(skill=skill.parent.name):
+                self.assertIn("assumptions.md", skill.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

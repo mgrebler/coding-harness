@@ -90,6 +90,8 @@ class TestCheckStageResult(unittest.TestCase):
 
         self.assertEqual(cm.exception.code, HUMAN_ACTION_EXIT_CODE)
         self.assertIn("WAITING for human action", mock_log.call_args_list[0][0][0])
+        logged = "\n".join(str(c.args[0]) for c in mock_log.call_args_list)
+        self.assertIn("assumptions.md", logged)
 
     def test_stage_5_docs_failure_logs_escalation_hint_and_exits_1(self):
         with tempfile.TemporaryDirectory() as d:

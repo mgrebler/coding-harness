@@ -554,6 +554,7 @@ class TestRun(_RunCase):
         comment.assert_called_once()
         escalation = (self.spec_dir / va.ESCALATION_FILENAME).read_text()
         self.assertIn("US1-AS1** FAIL: gone", escalation)
+        self.assertIn("assumptions.md", escalation)
         self.assertFalse((self.spec_dir / "ch-6-validate-auto-complete").exists())
 
     def test_incomplete_report_gets_one_retry(self):

@@ -55,6 +55,21 @@ _AMENDMENTS_TO_APPLY_RE = re.compile(r"(?ms)^## Amendments to Apply\s*$(.*?)(?=^
 _NOTHING_RE = re.compile(r"(?i)^[*_]*(none|no open items|nothing pending)\b")
 
 
+def fix_up_guidance(spec_dir: Path) -> str:
+    """For a Claude Code session fixing things up after a stage stops: the
+    pipeline's own agents assume what is cheap to change, and a session asking
+    the user such things undid that (the user answered most with "carry on")."""
+    return (
+        "If you fix this up in a Claude Code session: decide anything cheap to change later "
+        "yourself (a setting or environment variable's value, a threshold, limit or timeout, "
+        "copy, a name, a default) and record each choice as a bullet in "
+        f"{spec_dir / ASSUMPTIONS_FILENAME}, which is listed for the user to confirm at the "
+        "end of the pipeline. Ask the user only about what would mean redoing work: "
+        "technology, the data model, security, privacy, tenancy, money, irreversible actions, "
+        "production, and amendments under Pending Human Approvals."
+    )
+
+
 def amendments_to_apply(plan: str) -> str:
     """The body of plan.md's "## Amendments to Apply" section, or "" when it
     has nothing in it."""
