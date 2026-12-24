@@ -708,22 +708,13 @@ def _session_save_gate(run_dir: Path, state: dict | None = None):
         "that file."
     )
 
-    def deny(reason: str) -> dict:
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": reason,
-            }
-        }
-
     async def hook(input_data: dict, tool_use_id, context) -> dict:
         tool_name = input_data.get("tool_name") or ""
         filename = (input_data.get("tool_input") or {}).get("filename") or ""
         to_launch_file = (run_dir.resolve() / filename).resolve() == storage_state
         reason = _session_save_refusal(state, tool_name, to_launch_file, save_first)
         if reason:
-            return deny(reason)
+            return docker_guard.deny(reason)
         if tool_name in (SIGN_IN_TOOL, SWITCH_MEMBER_TOOL):
             state.update(saved=True, replaced=True, unsaved=False)
         elif tool_name == SAVE_SESSION_TOOL:
@@ -918,13 +909,7 @@ def _run_dir_scope_hook(run_dir: Path, hidden: Path | None = None):
         path = Path((input_data.get("tool_input") or {}).get("file_path", "")).resolve()
         if path.is_relative_to(root) and not (hidden and path.is_relative_to(hidden)):
             return {}
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": f"This agent may only read or write under {root}.",
-            }
-        }
+        return docker_guard.deny(f"This agent may only read or write under {root}.")
 
     return hook
 
@@ -1588,13 +1573,7 @@ def _operator_bash_guard(config: dict):
         if (reason := operator_refusal(config, command)) is None:
             return {}
         log(f"Refused operator command: {command[:120]}")
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": reason,
-            }
-        }
+        return docker_guard.deny(reason)
 
     return hook
 
@@ -1771,13 +1750,7 @@ def _path_scope_hook(write_root: Path, read_roots: tuple[Path, ...]):
         if path and not escapes and any(Path(path).resolve().is_relative_to(r) for r in roots):
             return {}
         allowed = ", ".join(str(r) for r in roots)
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": f"This agent may only use paths under {allowed}.",
-            }
-        }
+        return docker_guard.deny(f"This agent may only use paths under {allowed}.")
 
     return hook
 
