@@ -428,17 +428,43 @@ def _system_prompt_file(run_dir: Path, name: str, instructions: str) -> dict:
     return {"type": "file", "path": str(path.resolve())}
 
 
-async def run_description_agent(instructions: str, run_dir: Path) -> None:
-    options = ClaudeAgentOptions(
-        system_prompt=_system_prompt_file(run_dir, "pr-description-prompt.md", instructions),
-        tools=["Write"],
-        allowed_tools=["Write"],
+async def _run_agent(
+    prompt_file: Path,
+    instructions: str,
+    task: str,
+    *,
+    tools: list[str],
+    max_turns: int,
+    hooks: dict,
+    servers: dict | None = None,
+    **options,
+) -> None:
+    """Run one of this stage's agents: its prompt in prompt_file, only the
+    given tools (plus every tool of its MCP servers), and no project settings."""
+    servers = servers or {}
+    agent_options = ClaudeAgentOptions(
+        system_prompt=_system_prompt_file(prompt_file.parent, prompt_file.name, instructions),
+        tools=tools,
+        allowed_tools=[*tools, *(f"mcp__{name}" for name in servers)],
+        mcp_servers=servers,
         setting_sources=[],
         model=ollama.load_claude_generation_model("validate"),
+        max_turns=max_turns,
+        hooks=hooks,
+        **options,
+    )
+    await stream_query(query(prompt=task, options=agent_options))
+
+
+async def run_description_agent(instructions: str, run_dir: Path) -> None:
+    await _run_agent(
+        run_dir / "pr-description-prompt.md",
+        instructions,
+        "Write the PR description.",
+        tools=["Write"],
         max_turns=DESCRIPTION_MAX_TURNS,
         hooks={"PreToolUse": [HookMatcher(matcher="Write", hooks=[_run_dir_scope_hook(run_dir)])]},
     )
-    await stream_query(query(prompt="Write the PR description.", options=options))
 
 
 async def pr_body(feature: str, spec_dir: Path, spec: str, run_dir: Path) -> str:
@@ -1093,15 +1119,14 @@ async def run_validation_agent(
     session_state: dict | None = None,
 ) -> None:
     session_state = session_state if session_state is not None else {}
-    options = ClaudeAgentOptions(
-        system_prompt=_system_prompt_file(run_dir, "agent-prompt.md", instructions),
+    await _run_agent(
+        run_dir / "agent-prompt.md",
+        instructions,
+        task,
         tools=["Read", "Write"],
-        allowed_tools=["Read", "Write", *(f"mcp__{name}" for name in servers)],
+        servers=servers,
         # Runs Node code in the MCP server process, outside every other limit here.
         disallowed_tools=[RUN_CODE_TOOL],
-        mcp_servers=servers,
-        setting_sources=[],
-        model=ollama.load_claude_generation_model("validate"),
         max_turns=config.get("max_turns", DEFAULT_MAX_TURNS),
         # The spec and quickstart are already in the prompt, so the agent never needs the repo;
         # keeping it out stops a hostile preview page steering it into reading local secrets.
@@ -1121,7 +1146,6 @@ async def run_validation_agent(
             "Stop": [HookMatcher(hooks=[_unsaved_session_stop_hook(session_state)])],
         },
     )
-    await stream_query(query(prompt=task, options=options))
 
 
 def escalate(spec_dir: Path, feature: str, sha: str, title: str, body: str) -> NoReturn:
@@ -1610,15 +1634,12 @@ async def run_operator_agent(
     run_dir: Path,
     env: dict | None = None,
 ) -> None:
-    options = ClaudeAgentOptions(
-        system_prompt=_system_prompt_file(run_dir, "operator-prompt.md", instructions),
+    await _run_agent(
+        run_dir / "operator-prompt.md",
+        instructions,
+        task,
         tools=["Read", "Write", "Bash", "Glob", "Grep"],
-        allowed_tools=[
-            "Read", "Write", "Bash", "Glob", "Grep", *(f"mcp__{name}" for name in servers)
-        ],
-        mcp_servers=servers,
-        setting_sources=[],
-        model=ollama.load_claude_generation_model("validate"),
+        servers=servers,
         max_turns=config["max_turns"],
         # The project's commands get these (base URL, storage state, feature); so do its shell's.
         env={k: v for k, v in (env or {}).items() if k.startswith("VALIDATION_")},
@@ -1627,10 +1648,11 @@ async def run_operator_agent(
                 HookMatcher(matcher="Write", hooks=[_run_dir_scope_hook(run_dir)]),
                 HookMatcher(matcher="Bash", hooks=[_operator_bash_guard(config)]),
             ],
-            "PostToolUse": [HookMatcher(matcher="Bash", hooks=[_operator_transcript_hook(run_dir)])],
+            "PostToolUse": [
+                HookMatcher(matcher="Bash", hooks=[_operator_transcript_hook(run_dir)])
+            ],
         },
-    )  # fmt: skip
-    await stream_query(query(prompt=task, options=options))
+    )
 
 
 def _repository_state() -> tuple[str, str]:
@@ -1795,12 +1817,11 @@ under specs/) to follow the project's format exactly. Then write this feature's 
 
 async def run_fixtures_agent(instructions: str, config: dict, fixtures_dir: Path) -> None:
     work_dir = fixtures_dir.parent / "validation" / "fixtures-draft"
-    options = ClaudeAgentOptions(
-        system_prompt=_system_prompt_file(work_dir, "fixtures-prompt.md", instructions),
+    await _run_agent(
+        work_dir / "fixtures-prompt.md",
+        instructions,
+        "Draft this feature's validation fixtures.",
         tools=["Read", "Glob", "Write"],
-        allowed_tools=["Read", "Glob", "Write"],
-        setting_sources=[],
-        model=ollama.load_claude_generation_model("validate"),
         max_turns=config.get("fixtures_max_turns", DEFAULT_FIXTURES_MAX_TURNS),
         hooks={
             "PreToolUse": [
@@ -1813,7 +1834,6 @@ async def run_fixtures_agent(instructions: str, config: dict, fixtures_dir: Path
             ]
         },
     )
-    await stream_query(query(prompt="Draft this feature's validation fixtures.", options=options))
 
 
 async def prepare_fixtures(config: dict, spec_dir: Path, feature: str) -> None:
