@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -796,6 +797,12 @@ class TestOperatorGuards(unittest.TestCase):
         ):
             with self.subTest(command):
                 self.assertEqual(self._decide(command), "deny")
+
+    def test_a_long_run_of_options_is_checked_quickly(self):
+        start = time.monotonic()
+        self.assertEqual(self._decide("git " + "-C -! " * 40 + "status"), "allow")
+        self.assertEqual(self._decide("git -C . -c core.pager=cat commit -m x"), "deny")
+        self.assertLess(time.monotonic() - start, 1)
 
     def test_looking_is_allowed(self):
         for command in (

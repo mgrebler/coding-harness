@@ -1558,7 +1558,9 @@ Edit only these entries in report.json; leave every other entry, and "setup", un
 
 
 _GIT_WRITE_RE = re.compile(
-    r"\bgit\s+(?:-[Cc]\s+\S+\s+|-\S+\s+)*(?:commit|push|reset|checkout|switch|restore|rebase|"
+    # The two option forms can't both match the same text, or a long run of options backtracks
+    # exponentially (CodeQL py/redos).
+    r"\bgit\s+(?:-[Cc]\s+\S+\s+|-(?![Cc]\s)\S+\s+)*(?:commit|push|reset|checkout|switch|restore|rebase|"
     r"merge|stash|clean|tag|cherry-pick|revert|am|apply|add|rm|mv|worktree|update-ref|"
     r"filter-branch|config|branch\s+-[dDmMf])\b"
 )
