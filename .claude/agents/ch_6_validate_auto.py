@@ -1557,13 +1557,57 @@ Edit only these entries in report.json; leave every other entry, and "setup", un
 """
 
 
-_GIT_WRITE_RE = re.compile(
-    # The two option forms can't both match the same text, or a long run of options backtracks
-    # exponentially (CodeQL py/redos).
-    r"\bgit\s+(?:-[Cc]\s+\S+\s+|-(?![Cc]\s)\S+\s+)*(?:commit|push|reset|checkout|switch|restore|rebase|"
-    r"merge|stash|clean|tag|cherry-pick|revert|am|apply|add|rm|mv|worktree|update-ref|"
-    r"filter-branch|config|branch\s+-[dDmMf])\b"
+_GIT_WRITE_SUBCOMMANDS = frozenset(
+    [
+        "commit",
+        "push",
+        "reset",
+        "checkout",
+        "switch",
+        "restore",
+        "rebase",
+        "merge",
+        "stash",
+        "clean",
+        "tag",
+        "cherry-pick",
+        "revert",
+        "am",
+        "apply",
+        "add",
+        "rm",
+        "mv",
+        "worktree",
+        "update-ref",
+        "filter-branch",
+        "config",
+    ]
 )
+_GIT_OPTIONS_WITH_VALUE = frozenset(("-C", "-c"))
+
+
+def _changes_git(command: str) -> bool:
+    """Whether any git invocation in command runs a subcommand that changes the
+    repository. Options before the subcommand are skipped token by token: a
+    regex for them backtracked exponentially on a long run (CodeQL py/redos)."""
+    for match in re.finditer(r"\bgit\s+", command):
+        tokens = command[match.end() :].split()
+        i = 0
+        while i < len(tokens) and tokens[i].startswith("-"):
+            i += 2 if tokens[i] in _GIT_OPTIONS_WITH_VALUE else 1
+        if i == len(tokens):
+            continue
+        subcommand = re.match(r"[\w-]*", tokens[i])[0]
+        deletes_branch = (
+            subcommand == "branch"
+            and i + 1 < len(tokens)
+            and re.match(r"-[dDmMf]\b", tokens[i + 1]) is not None
+        )
+        if subcommand in _GIT_WRITE_SUBCOMMANDS or deletes_branch:
+            return True
+    return False
+
+
 _GH_WRITE_RE = re.compile(r"\bgh\s+(?:pr|release|repo|workflow|issue|secret|variable|label)\b")
 _INFRA_WRITE_RE = re.compile(
     r"\b(?:cdk|terraform|pulumi)\b[^|;&]*\b(?:deploy|destroy|apply|up)\b"
@@ -1575,7 +1619,7 @@ def operator_refusal(config: dict, command: str) -> str | None:
     """Why the operator agent may not run command, or None. It gets a shell
     with the project's credentials, so what it must never do is enforced here,
     not only asked in its prompt."""
-    if _GIT_WRITE_RE.search(command) or _GH_WRITE_RE.search(command):
+    if _changes_git(command) or _GH_WRITE_RE.search(command):
         return "The operator phase may not change the repository or GitHub."
     if _INFRA_WRITE_RE.search(command):
         return "The operator phase may not deploy or change infrastructure."

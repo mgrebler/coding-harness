@@ -788,6 +788,7 @@ class TestOperatorGuards(unittest.TestCase):
             "git commit -am fix",
             "git push origin HEAD",
             "git -C . checkout main",
+            "git log -1; git branch -D old",
             "cd infra && npx cdk deploy --all",
             "terraform destroy",
             "deploy",
@@ -809,6 +810,8 @@ class TestOperatorGuards(unittest.TestCase):
             "aws logs filter-log-events --log-group-name /aws/lambda/dev-api",
             "git log --oneline -5",
             "git diff HEAD~1 -- src/",
+            "git branch --list",
+            "git -C . status",
             "gh run list --limit 3",
             "psql -c 'select 1'",
         ):
