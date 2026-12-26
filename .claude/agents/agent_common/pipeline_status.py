@@ -26,6 +26,7 @@ STAGES = ("plan", "tasks", "test", "implement", "docs", "validate")
 _OFF_BY_DEFAULT = {"validate"}
 ESCALATED = "escalated"
 PAUSED = "paused: usage limit"
+WAITING = "waiting for you"
 
 _bound: tuple[Path, str] | None = None
 
@@ -41,9 +42,17 @@ def bound_spec_dir() -> Path | None:
     return _bound[0] if _bound else None
 
 
-def step(label: str, iteration: int | None = None, max_iterations: int | None = None) -> None:
+def step(
+    label: str,
+    iteration: int | None = None,
+    max_iterations: int | None = None,
+    *,
+    detail: str | None = None,
+) -> None:
     """Record that the bound stage is now on step label. A no-op when unbound,
-    and never raises: a missed status update must not break a pipeline run."""
+    and never raises: a missed status update must not break a pipeline run.
+    detail is shown after the label but kept out of it, since the usage report
+    groups spend by label."""
     if _bound is None:
         return
     spec_dir, stage = _bound
@@ -54,6 +63,7 @@ def step(label: str, iteration: int | None = None, max_iterations: int | None = 
         "step": label,
         "iteration": iteration,
         "max_iterations": max_iterations,
+        "detail": detail,
     }
     with contextlib.suppress(OSError):
         spec_dir.mkdir(parents=True, exist_ok=True)
@@ -125,12 +135,16 @@ def _stage_cell(name: str, entry: dict | None, now: datetime) -> str:
         return f"{name} ⚠ escalated"
     if label == PAUSED:
         return f"{name} ⏸ paused (usage limit)"
+    if label == WAITING:
+        return f"{name} ⏸ waiting for you"
     if not _alive(entry.get("pid")):
         return f"{name} ✗ stopped at {label}"
     if entry.get("iteration") is not None:
         label += f" {entry['iteration']}"
         if entry.get("max_iterations") is not None:
             label += f"/{entry['max_iterations']}"
+    if entry.get("detail"):
+        label += f" {entry['detail']}"
     elapsed = _elapsed(entry.get("ts"), now)
     return f"{name} ▶ {label}" + (f" · {elapsed}" if elapsed else "")
 

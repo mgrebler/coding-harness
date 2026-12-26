@@ -4,6 +4,7 @@ import contextlib
 import os
 import queue
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -192,6 +193,55 @@ def stream_subprocess(cmd: list[str], prefix: str = "", idle_timeout: float | No
 
     proc.wait()
     return proc.returncode
+
+
+def run_shell(
+    command: str, *, env: dict | None, timeout: float, capture: bool = False
+) -> subprocess.CompletedProcess:
+    """Run a project-authored shell command with its stdout and stderr streamed
+    through sys.stdout, so they reach the log file's tee; a plain
+    subprocess.run writes past it to the terminal, which left 19 of
+    sprognoggin's ch-6 lock failures with no cause in the log. stdout is also
+    returned when capture is set. On timeout the whole process group is killed
+    (a shell's children would otherwise hold the pipes open) and
+    TimeoutExpired is raised."""
+    proc = subprocess.Popen(  # noqa: S602 — the project's own command from pipeline.json
+        command,
+        shell=True,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=os.name != "nt",
+    )
+    kept: list[str] = []
+
+    def pump(stream: IO[str], keep: bool) -> None:
+        for line in stream:
+            _safe_print(line, end="")
+            if keep:
+                kept.append(line)
+
+    pumps = [
+        threading.Thread(target=pump, args=(proc.stdout, capture), daemon=True),
+        threading.Thread(target=pump, args=(proc.stderr, False), daemon=True),
+    ]
+    for thread in pumps:
+        thread.start()
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            proc.kill()
+        else:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        raise
+    finally:
+        for thread in pumps:
+            thread.join(timeout=5)
+    return subprocess.CompletedProcess(command, proc.returncode, "".join(kept) if capture else None)
 
 
 def make_logger(agent_name: str):

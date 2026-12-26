@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / ".claude/agents"))
 from agent_common import files
@@ -48,6 +48,89 @@ class TestConstitutionExcerpt(unittest.TestCase):
 
     def test_no_headings_means_the_whole_constitution(self):
         self.assertEqual(files.constitution_excerpt(CONSTITUTION, []), CONSTITUTION)
+
+
+class TestWithAcceptedAmendments(unittest.TestCase):
+    PLAN = (
+        "## Pending Human Approvals\n\nNone.\n\n## Amendments to Apply\n\n"
+        "<!-- template note -->\n- Constitution §14.3: CloudFront also proxies /trpc/*\n\n"
+        "## Project Structure\nsrc/\n"
+    )
+
+    def _with(self, plan=None, assumptions=None):
+        with tempfile.TemporaryDirectory() as d:
+            spec_dir = Path(d)
+            if plan is not None:
+                (spec_dir / "plan.md").write_text(plan)
+            if assumptions is not None:
+                (spec_dir / "assumptions.md").write_text(assumptions)
+            return files.with_accepted_amendments("CONSTITUTION", spec_dir)
+
+    def test_accepted_amendments_apply_over_the_constitution(self):
+        """077's plan changed what §14.3 lets CloudFront serve; a later critic
+        reading only the old text would flag the implementation."""
+        text = self._with(self.PLAN)
+        self.assertTrue(text.startswith("CONSTITUTION"))
+        self.assertIn("CloudFront also proxies /trpc/*", text)
+        self.assertNotIn("template note", text)
+        self.assertNotIn("Project Structure", text)
+
+    def test_recorded_assumptions_are_not_blocking(self):
+        self.assertIn("non-blocking", self._with("## Plan\n", "- a timeout: assumed 30 s\n"))
+
+    def test_unchanged_without_amendments_or_assumptions(self):
+        self.assertEqual(
+            self._with(self.PLAN.replace("- Constitution", "None.\n- Note")), "CONSTITUTION"
+        )
+        self.assertEqual(self._with(), "CONSTITUTION")
+
+    def test_critics_read_the_constitution_with_the_amendments(self):
+        with tempfile.TemporaryDirectory() as d:
+            spec_dir = Path(d) / "specs" / "012-foo"
+            spec_dir.mkdir(parents=True)
+            (spec_dir / "plan.md").write_text(self.PLAN)
+            constitution = Path(d) / "constitution.md"
+            constitution.write_text("CONSTITUTION")
+            with patch.object(files, "CONSTITUTION_PATH", constitution):
+                text, plan = files.read_feature_files("critic", spec_dir, "plan.md")
+                with self.assertRaises(SystemExit):
+                    files.read_feature_files("critic", spec_dir, "tasks.md")
+        self.assertIn("CloudFront also proxies /trpc/*", text)
+        self.assertEqual(plan, self.PLAN)
+
+
+class TestDecisionsToConfirm(unittest.TestCase):
+    def test_lists_assumptions_and_amendments_to_apply(self):
+        with tempfile.TemporaryDirectory() as d:
+            spec_dir = Path(d)
+            (spec_dir / "plan.md").write_text(TestWithAcceptedAmendments.PLAN)
+            (spec_dir / "assumptions.md").write_text(
+                "# Assumptions\n- timeout (plan): assumed 30 s\n"
+            )
+            text = files.decisions_to_confirm(spec_dir)
+        self.assertTrue(text.startswith("## Decisions to confirm"))
+        self.assertIn("- timeout (plan): assumed 30 s", text)
+        self.assertNotIn("# Assumptions", text)
+        self.assertIn("CloudFront also proxies /trpc/*", text)
+
+    def test_nothing_to_confirm(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(files.decisions_to_confirm(Path(d)), "")
+
+
+class TestFixUpGuidance(unittest.TestCase):
+    def test_assume_cheap_details_and_ask_only_about_redoing_work(self):
+        text = files.fix_up_guidance(Path("specs/012-foo"))
+        self.assertIn("specs/012-foo/assumptions.md", text)
+        for costly in ("technology", "data model", "Pending Human Approvals"):
+            self.assertIn(costly, text)
+
+    def test_the_pipeline_agents_and_a_fix_up_session_get_the_same_lists(self):
+        from agent_common.driving_agent import ASSUME_CHEAP_CHOICES
+
+        for text in (files.fix_up_guidance(Path("specs/012-foo")), ASSUME_CHEAP_CHOICES):
+            self.assertIn(files.CHEAP_TO_CHANGE, text)
+            self.assertIn(files.REDO_IF_CHANGED, text)
 
 
 class TestRequireFiles(unittest.TestCase):

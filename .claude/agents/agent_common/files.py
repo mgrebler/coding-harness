@@ -50,6 +50,90 @@ def constitution_excerpt(constitution: str, headings: list[str]) -> str:
     return "".join(kept)
 
 
+ASSUMPTIONS_FILENAME = "assumptions.md"
+_AMENDMENTS_TO_APPLY_RE = re.compile(r"(?ms)^## Amendments to Apply\s*$(.*?)(?=^## |\Z)")
+_NOTHING_RE = re.compile(r"(?i)^[*_]*(none|no open items|nothing pending)\b")
+
+
+CHEAP_TO_CHANGE = (
+    "a setting or environment variable's value, a threshold, limit or timeout, copy, a name, "
+    "a default"
+)
+REDO_IF_CHANGED = (
+    "technology, the data model, security, privacy, tenancy, money, irreversible actions, "
+    "production"
+)
+"""What the harness decides itself and records for the end review, and what
+it leaves to the user: the user answered most of its questions with "carry
+on". The pipeline's agents (driving_agent.ASSUME_CHEAP_CHOICES) and a session
+fixing up a stop (fix_up_guidance) get the same lists."""
+
+
+def fix_up_guidance(spec_dir: Path) -> str:
+    """For a Claude Code session fixing things up after a stage stops, printed
+    with every stop and escalation."""
+    return (
+        "If you fix this up in a Claude Code session: decide anything cheap to change later "
+        f"yourself ({CHEAP_TO_CHANGE}) and record each choice as a bullet in "
+        f"{spec_dir / ASSUMPTIONS_FILENAME}, which is listed for the user to confirm at the "
+        f"end of the pipeline. Ask the user only about what would mean redoing work: "
+        f"{REDO_IF_CHANGED}, and amendments under Pending Human Approvals."
+    )
+
+
+def amendments_to_apply(plan: str) -> str:
+    """The body of plan.md's "## Amendments to Apply" section, or "" when it
+    has nothing in it."""
+    m = _AMENDMENTS_TO_APPLY_RE.search(plan)
+    body = re.sub(r"<!--.*?-->", "", m[1], flags=re.DOTALL).strip() if m else ""
+    return "" if _NOTHING_RE.match(body) else body
+
+
+def with_accepted_amendments(constitution: str, spec_dir: Path) -> str:
+    """The constitution as stages after the plan judge by: the plan's
+    amendments to apply are in force though a human applies them to
+    .specify/memory/ only at the end, and the feature's recorded assumptions are
+    for that human to confirm, not for a critic to block on."""
+    amendments = amendments_to_apply(read_optional(spec_dir / "plan.md", ""))
+    notes = []
+    if amendments:
+        notes.append(
+            f"These amendments from {spec_dir / 'plan.md'} are accepted for this feature; a "
+            "human applies them to .specify/memory/ at the end. Where they differ from the "
+            f"text above, they apply.\n{amendments}"
+        )
+    if (spec_dir / ASSUMPTIONS_FILENAME).exists():
+        notes.append(
+            f"Choices recorded in {spec_dir / ASSUMPTIONS_FILENAME} are for a human to "
+            "confirm at the end: disagreeing with one is a non-blocking concern, not a "
+            "BLOCKING violation, unless it breaks a rule above."
+        )
+    if not notes:
+        return constitution
+    return constitution + "\n\n## Accepted for this feature\n\n" + "\n\n".join(notes) + "\n"
+
+
+def decisions_to_confirm(spec_dir: Path) -> str:
+    """A "## Decisions to confirm" section for the end of the pipeline: what
+    the stages assumed (assumptions.md) and the plan's amendments a human still
+    has to apply, or "" when there is neither."""
+    assumed = [
+        line.rstrip()
+        for line in read_optional(spec_dir / ASSUMPTIONS_FILENAME, "").splitlines()
+        if line.lstrip().startswith(("- ", "* "))
+    ]
+    amendments = amendments_to_apply(read_optional(spec_dir / "plan.md", ""))
+    parts = []
+    if assumed:
+        parts.append(
+            f"Assumed by the pipeline (change any in place; {spec_dir / ASSUMPTIONS_FILENAME}):\n"
+            + "\n".join(assumed)
+        )
+    if amendments:
+        parts.append(f"To apply to .specify/memory/ after review (plan.md):\n{amendments}")
+    return "## Decisions to confirm\n\n" + "\n\n".join(parts) + "\n" if parts else ""
+
+
 def read_memory(name: str) -> str:
     """An optional .specify/memory/<name>.md document, or a placeholder saying
     it wasn't found."""
@@ -60,6 +144,18 @@ def read_required(owner: str, *paths: Path) -> list[str]:
     """The contents of paths, exiting via require_files if any is missing."""
     require_files(owner, *paths)
     return [read_file(p) for p in paths]
+
+
+def feature_constitution(spec_dir: Path) -> str:
+    """constitution.md as the stages after the plan see it for this feature."""
+    return with_accepted_amendments(read_file(CONSTITUTION_PATH), spec_dir)
+
+
+def read_feature_files(owner: str, spec_dir: Path, *names: str) -> list[str]:
+    """feature_constitution, then spec_dir's named files, exiting via
+    require_files if any is missing."""
+    require_files(owner, CONSTITUTION_PATH, *(spec_dir / n for n in names))
+    return [feature_constitution(spec_dir), *(read_file(spec_dir / n) for n in names)]
 
 
 def require_files(name: str, *paths: Path) -> None:

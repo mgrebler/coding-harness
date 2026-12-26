@@ -40,11 +40,12 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import NamedTuple, NoReturn
 
+from ch_3_test_auto import test_agent_definition
 from ch_4_implement_critic import build_implement_critic_prompt
 from ch_4_implement_quality_critic import build_quality_review_prompt
 from claude_agent_sdk import AgentDefinition
 
-from agent_common import git, local_agent_loop, ollama, pipeline_status, task_groups
+from agent_common import git, local_agent_loop, ollama, pipeline_status, task_groups, test_updates
 from agent_common.console import HUMAN_ACTION_EXIT_CODE, make_logger, setup_log_file
 from agent_common.critic_loop import (
     claude_gate,
@@ -54,10 +55,18 @@ from agent_common.critic_loop import (
     run_two_gate_loop,
 )
 from agent_common.driving_agent import (
+    ASSUME_CHEAP_CHOICES,
     FIX_AGENT_GIT_AND_EXTERNAL_SYSTEM_GUARDRAILS,
     HUMAN_REVIEW_ATTESTATION_GUARDRAIL,
 )
-from agent_common.files import CONSTITUTION_PATH, read_file, read_memory, require_spec_files
+from agent_common.files import (
+    feature_constitution,
+    read_file,
+    read_memory,
+    read_optional,
+    require_spec_files,
+    write_file,
+)
 from agent_common.followup import record_non_blocking_concerns
 from agent_common.preflight_checks import (
     ci_environment_failure,
@@ -80,6 +89,10 @@ from agent_common.resume_state import (
 
 AGENT_NAME = "ch-4-implement-auto"
 TEST_UPDATES_FILENAME = "test-updates-needed.md"
+TEST_UPDATE_PASSES_FILENAME = "ch-4-test-update-passes"
+TEST_UPDATES_SETTLED_FILENAME = "ch-4-test-updates-commit"
+TEST_UPDATE_REVIEW_FILENAME = "ch-4-test-update-review.json"
+MAX_TEST_UPDATE_PASSES = 2
 # Below this, a CI run fails on the disk, not the code (three features ran out
 # of /tmp to leftover cdk.out directories).
 MIN_FREE_DISK_BYTES = 2 * 1024**3
@@ -202,6 +215,7 @@ Key rules:
 - After each task, run this project's typecheck command as declared in constitution §12 (CI Requirements)
 - The code will be evaluated by a Code Quality Review agent using the principles above — implement accordingly
 - Do not stop until every task your instructions name is marked - [x] in tasks.md
+{ASSUME_CHEAP_CHOICES}
 {HUMAN_REVIEW_ATTESTATION_GUARDRAIL}
 """,
         tools=["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
@@ -428,22 +442,11 @@ def _stop_on_skipped_suites(skipped_files: tuple[str, ...]) -> None:
         )
 
 
-def _stop_on_test_updates(spec_dir: Path, base: str) -> None:
-    """Stop when the implementation stage needed an existing test changed: it
-    noted one in TEST_UPDATES_FILENAME, or edited a test case itself."""
-    if not ollama.is_stage_enabled("test"):
-        return
-    notes = (
-        read_file(spec_dir / TEST_UPDATES_FILENAME)
-        if (spec_dir / TEST_UPDATES_FILENAME).exists()
-        else ""
-    )
-    edits = test_case_edits(base)
-    if not notes.strip() and not edits:
-        return
+def _test_update_stop(spec_dir: Path, notes: str, edits: dict, *why: str) -> NoReturn:
     _wait_for_human(
         "WAITING: this feature changes behaviour that existing tests assert, and the test "
         "phase didn't update them. The implementation stage may not change a test case.",
+        *why,
         *(f"  {line}" for line in notes.splitlines() if line.strip()),
         *(f"  {path} (edited during implementation): {lines[0]}" for path, lines in edits.items()),
         "To resolve: add a [TEST] task per affected test file to tasks.md; make each update as a "
@@ -451,6 +454,132 @@ def _stop_on_test_updates(spec_dir: Path, base: str) -> None:
         f"any implementation-phase edits to those tests; delete {spec_dir / TEST_UPDATES_FILENAME}; "
         "then re-run this script.",
     )
+
+
+def _restore_test_files(base: str, paths: list[str]) -> None:
+    subprocess.run(["git", "checkout", base, "--", *paths], check=True, capture_output=True)
+
+
+async def _settle_test_updates(feature: str, spec_dir: Path, base: str) -> bool:
+    """Make the updates to existing tests that the implementation stage noted
+    in TEST_UPDATES_FILENAME, or made itself, as test-phase commits, and say
+    whether there were any. 19 of these stops in sprognoggin's 077-104 each
+    waited for a human to do the same steps: a [TEST] task per file, the
+    implementation's own edits redone under `test:`, red output captured
+    against the code from before the implementation (run_against_start.py).
+    The test agent now does them, a review checks no assertion was weakened,
+    and a human is asked only when that falls short or after
+    MAX_TEST_UPDATE_PASSES passes."""
+    if not ollama.is_stage_enabled("test"):
+        return False
+    notes = read_optional(spec_dir / TEST_UPDATES_FILENAME, "")
+    edit_base = read_optional(spec_dir / TEST_UPDATES_SETTLED_FILENAME, "").strip() or base
+    edits = test_case_edits(edit_base)
+    if not notes.strip() and not edits:
+        return False
+    files = test_updates.files_to_update(notes, edits)
+    passes = int(read_optional(spec_dir / TEST_UPDATE_PASSES_FILENAME, "0").strip() or 0)
+    if not files or passes >= MAX_TEST_UPDATE_PASSES:
+        _test_update_stop(spec_dir, notes, edits)
+    write_file(spec_dir / TEST_UPDATE_PASSES_FILENAME, f"{passes + 1}\n")
+    log(f"{len(files)} existing test file(s) need updating; making the updates as test commits...")
+    pipeline_status.step("updating existing tests", passes + 1, MAX_TEST_UPDATE_PASSES)
+    if edits:
+        _restore_test_files(edit_base, list(edits))
+    since = git.head_commit()
+    tasks, added = test_updates.add_update_tasks(read_file(spec_dir / "tasks.md"), files)
+    write_file(spec_dir / "tasks.md", tasks)
+    await _run_test_update_agent(feature, spec_dir, base, tasks, added)
+    problems = test_updates.update_problems(spec_dir, since, added) or (
+        await _review_test_updates(feature, spec_dir, since)
+    )
+    if problems:
+        _test_update_stop(
+            spec_dir,
+            notes,
+            edits,
+            "The automatic test update fell short:",
+            *(f"  - {p}" for p in problems),
+            "The tasks it added are at the end of tasks.md.",
+        )
+    (spec_dir / TEST_UPDATES_FILENAME).unlink(missing_ok=True)
+    write_file(spec_dir / TEST_UPDATES_SETTLED_FILENAME, git.head_commit() + "\n")
+    log("Existing tests updated in test-phase commits; carrying on.")
+    return True
+
+
+async def _run_test_update_agent(
+    feature: str, spec_dir: Path, base: str, tasks: str, added: list[tuple[str, str]]
+) -> None:
+    run_against = f"python .claude/agents/run_against_start.py {base} -- <test command>"
+    task_list = "\n".join(f"- {task_id}: `{path}`" for task_id, path in added)
+    await local_agent_loop.run_agent(
+        log,
+        "test",
+        "test-agent",
+        lambda model: test_agent_definition(
+            ollama.agent_constitution("test", spec_dir),
+            read_file(spec_dir / "spec.md"),
+            read_file(spec_dir / "plan.md"),
+            tasks,
+            read_memory("test-principles"),
+            feature,
+            model=model,
+        ),
+        f"The implementation of {feature} is done, and these existing test files assert "
+        f"behaviour the spec changes, or have defects (see each task in "
+        f"specs/{feature}/tasks.md):\n{task_list}\n\n"
+        "For each task: change only that file, and only what the spec change or the defect "
+        "requires. Never delete, skip or loosen an assertion beyond that. Then capture its "
+        "red state against the code from before the implementation, which this command puts "
+        f"in place while it runs:\n  {run_against}\n"
+        f"saving the output to specs/{feature}/test-results/<TASKID>-red.txt. If the change "
+        "is setup only (a helper, a fixture, a type error) and no assertion changed, there is "
+        f'nothing to fail first: start the file with "{test_updates.SETUP_ONLY_HEADER}: '
+        '<why>" and then the passing run. Confirm the updated tests pass on the current '
+        "code. Mark the task [x] and commit the test file, tasks.md and the red file as "
+        "`test: <TASKID> update <file> for <reason>`. Commit nothing else.",
+    )
+
+
+async def _review_test_updates(feature: str, spec_dir: Path, since: str) -> list[str]:
+    """The review's findings against the update commits since `since`: empty
+    when it PASSes."""
+    path = spec_dir / TEST_UPDATE_REVIEW_FILENAME
+    path.unlink(missing_ok=True)
+    await local_agent_loop.run_agent(
+        log,
+        "test",
+        "test-update-review",
+        lambda model: AgentDefinition(
+            description="Checks updates to existing tests against the spec.",
+            model=model,
+            prompt=f"""You review updates to existing tests made after a feature was implemented.
+
+Run `git log -p {since}..HEAD` to see them. Each commit names its task in
+specs/{feature}/tasks.md, which says why the test needed changing. For each changed test:
+- FAIL if it deletes, skips or loosens an assertion (a weaker matcher, a wider range, a
+  removed case) more than the spec change or the stated defect requires, or if it now
+  asserts something specs/{feature}/spec.md doesn't say.
+- Otherwise it passes.
+
+Write {path} as JSON:
+{{"status": "PASS" | "FAIL", "findings": ["<file>: <what is wrong>", ...]}}
+
+--- SPEC ---
+{read_file(spec_dir / "spec.md")}
+""",
+            tools=["Read", "Bash", "Glob", "Grep", "Write"],
+        ),
+        f"Review the test updates in {since[:12]}..HEAD for feature {feature} and write {path}.",
+    )
+    try:
+        verdict = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return [f"the test-update review wrote no readable {path.name}"]
+    if verdict.get("status") == "PASS":
+        return []
+    return [str(f) for f in verdict.get("findings") or ["the review failed without findings"]]
 
 
 def _check_commit_hygiene() -> None:
@@ -537,9 +666,20 @@ async def _run_implementation_agent(
             f"  {line.strip()[:160]}"
             for line in unchecked_task_lines(tasks, exclude_tag="[MANUAL]")
         ),
+        *_notes_on_stuck_tasks(spec_dir, unchecked_task_lines(tasks, exclude_tag="[MANUAL]")),
         "Tag out-of-repo work [MANUAL], remove a task another stage owns, or do the work, "
         "then re-run this script.",
     )
+
+
+def _notes_on_stuck_tasks(spec_dir: Path, lines: list[str]) -> list[str]:
+    reasons = task_groups.stuck_reasons(spec_dir, lines)
+    if not reasons:
+        return []
+    return [
+        f"What the agent noted ({task_groups.CODE_NOTES_FILENAME}):",
+        *(f"  {r}" for r in reasons),
+    ]
 
 
 async def _run_ci_fix_agent(
@@ -610,7 +750,7 @@ async def _ci_gate(
         await _run_ci_fix_agent(feature, constitution, spec, plan, tasks, run.failures)
         # Before the re-run: a noted test update leaves CI red by design, and 094's
         # fix agent edited 12 pinned specs that this check then rejected after CI.
-        _stop_on_test_updates(spec_dir, base)
+        await _settle_test_updates(feature, spec_dir, base)
 
         log(f"Re-running {scope} after fix attempt...")
         pipeline_status.step(f"re-running {scope}")
@@ -638,7 +778,11 @@ async def _finish_with_full_ci(
     """Record the passing quality review's follow-ups, run full CI, and finish
     the stage — the shared tail of a fresh both-gates PASS and a resumed one."""
     outcome = await _ci_gate(feature, spec_dir, constitution, spec, plan, base, include_slow=True)
-    _stop_on_test_updates(spec_dir, base)
+    if await _settle_test_updates(feature, spec_dir, base):
+        outcome = await _ci_gate(
+            feature, spec_dir, constitution, spec, plan, base, include_slow=True
+        )
+        await _settle_test_updates(feature, spec_dir, base)
     _check_commit_hygiene()
     finish_stage(
         log,
@@ -711,8 +855,8 @@ async def run(feature: str):
     baseline_dirty = stage_dirty_baseline(spec_dir, "ch-4-implement", git.dirty_files)
     base = stage_start_commit(spec_dir, "ch-4-implement", git.head_commit)
 
-    constitution = read_file(CONSTITUTION_PATH)
-    agents_constitution = ollama.agent_constitution("implement")
+    constitution = feature_constitution(spec_dir)
+    agents_constitution = ollama.agent_constitution("implement", spec_dir)
     spec = read_file(spec_dir / "spec.md")
     plan = read_file(spec_dir / "plan.md")
     tasks = read_file(spec_dir / "tasks.md")
@@ -734,13 +878,13 @@ async def run(feature: str):
         test_stage_enabled=ollama.is_stage_enabled("test"),
     )
 
-    _stop_on_test_updates(spec_dir, base)
+    await _settle_test_updates(feature, spec_dir, base)
 
     # Skipped once a critic iteration has passed: e2e is deferred until both
     # review gates pass, to avoid its ~3 min cost on every iteration.
     if not find_passing_iteration(spec_dir, CRITIC_RESULT_PREFIX):
         await _ci_gate(feature, spec_dir, agents_constitution, spec, plan, base, include_slow=False)
-        _stop_on_test_updates(spec_dir, base)
+        await _settle_test_updates(feature, spec_dir, base)
 
     passing_quality = find_passing_iteration(spec_dir, QUALITY_RESULT_PREFIX)
     if passing_quality is not None:

@@ -26,6 +26,11 @@ CARRIED_FROM = "carried_from"
 # Acceptance scenarios whose PASS shows a success criterion or quickstart
 # section, so it needs no run of its own.
 COVERED_BY = "covered_by"
+# A BLOCKED scenario no browser session could ever check (a native device, a
+# real mailbox, a real third-party first sign-in). It goes on the report's
+# manual-check list instead of escalating: 22 of sprognoggin's 23 ch-6 runs
+# over 077-104 escalated, most on entries like these.
+MANUAL = "manual"
 
 COMMENT_MARKER_PREFIX = "<!-- ch-6-validate sha="
 
@@ -222,6 +227,8 @@ def entry_problems(
         return [f"{sid}: only quickstart (QS-*) scenarios may be {NOT_APPLICABLE}"]
     if verdict in (NOT_APPLICABLE, BLOCKED) and not str(entry.get("reason", "")).strip():
         return [f"{sid}: a {verdict} verdict needs a non-empty reason"]
+    if problem := _manual_problem(entry, sid):
+        return [problem]
     if not str(entry.get("observed", "")).strip() and verdict in (PASS, FAIL):
         return [f"{sid}: a {verdict} verdict needs a non-empty 'observed' description"]
     if COVERED_BY in entry:
@@ -233,6 +240,37 @@ def entry_problems(
     elif verdict in (PASS, FAIL) and (problem := _recording_problem(sid, entry, run_dir)):
         problems.append(problem)
     return problems + _evidence_problems(sid, entry)
+
+
+def _manual_problem(entry: dict, sid: str) -> str | None:
+    if MANUAL not in entry:
+        return None
+    if entry[MANUAL] is not True:
+        return f"{sid}: '{MANUAL}' must be true when present"
+    if entry.get("verdict") != BLOCKED:
+        return f"{sid}: only a BLOCKED verdict can be '{MANUAL}'"
+    # Reports from before steps were required carry their manual checks forward without them.
+    if CARRIED_FROM in entry or _check_steps(entry):
+        return None
+    return (
+        f"{sid}: a manual check needs a 'check' with 'steps' (a non-empty list of the exact "
+        "steps for the user) and 'expected' (what they should see)"
+    )
+
+
+def _check_steps(entry: dict) -> tuple[list[str], str] | None:
+    """A manual entry's steps and expected result, or None if it has no valid 'check'."""
+    check = entry.get("check")
+    if not isinstance(check, dict):
+        return None
+    steps, expected = check.get("steps"), check.get("expected")
+    if not (
+        isinstance(steps, list) and steps and all(isinstance(x, str) and x.strip() for x in steps)
+    ):
+        return None
+    if not (isinstance(expected, str) and expected.strip()):
+        return None
+    return steps, expected
 
 
 def _covered_problems(entry: dict, scenario: Scenario, passed: set[str]) -> list[str]:
@@ -259,11 +297,42 @@ def probe_transcripts(entry: dict, run_dir: Path) -> list[Path]:
 
 
 def needs_attention(report: dict) -> list[dict]:
-    return [e for e in report["scenarios"] if e.get("verdict") in NEEDS_ATTENTION]
+    return [
+        e for e in report["scenarios"] if e.get("verdict") in NEEDS_ATTENTION and not is_manual(e)
+    ]
 
 
 def blocked(report: dict) -> list[dict]:
-    return [e for e in report["scenarios"] if e.get("verdict") == BLOCKED]
+    """BLOCKED entries that might still be settled, so not manual checks."""
+    return [e for e in report["scenarios"] if e.get("verdict") == BLOCKED and not is_manual(e)]
+
+
+def is_manual(entry: dict) -> bool:
+    return entry.get("verdict") == BLOCKED and entry.get(MANUAL) is True
+
+
+def manual_checks(report: dict) -> list[dict]:
+    return [e for e in report["scenarios"] if is_manual(e)]
+
+
+def manual_check_lines(report: dict, scenarios: list[Scenario]) -> list[str]:
+    """The manual checks as a numbered list of what the user does and should
+    see, with checks that start the same way (the same device or site) together
+    so they can be done in one sitting."""
+    text = {s.id: s.text for s in scenarios}
+    checks = sorted(
+        manual_checks(report),
+        key=lambda e: c[0][0].strip().lower() if (c := _check_steps(e)) else "~",
+    )
+    lines = []
+    for n, entry in enumerate(checks, 1):
+        title = f"{n}. **{entry['id']}** {_cell(text.get(entry['id'], ''))}"
+        if steps := _check_steps(entry):
+            lines += [title, *(f"   - {_cell(step)}" for step in steps[0])]
+            lines.append(f"   Expected: {_cell(steps[1])}")
+        else:
+            lines.append(f"{title}: {_cell(entry.get('reason', ''))}")
+    return lines
 
 
 def comment_marker(sha: str) -> str:
@@ -275,15 +344,30 @@ def render_markdown(
 ) -> str:
     entries = {e["id"]: e for e in report["scenarios"]}
     counts = {v: sum(1 for e in entries.values() if e["verdict"] == v) for v in VERDICTS}
-    summary = ", ".join(f"{n} {v}" for v, n in counts.items() if n)
+    manual = sum(1 for e in entries.values() if is_manual(e))
+    summary = ", ".join(
+        f"{n} {v}" + (f" ({manual} manual)" if v == BLOCKED and manual else "")
+        for v, n in counts.items()
+        if n
+    )
     rows = []
     for scenario in scenarios:
         entry = entries[scenario.id]
         detail = entry.get("reason") or entry.get("observed", "")
+        verdict = entry["verdict"] + (" (manual)" if is_manual(entry) else "")
         rows.append(
-            f"| {scenario.id} | {entry['verdict']} | {_cell(scenario.text)} | {_cell(detail)} "
+            f"| {scenario.id} | {verdict} | {_cell(scenario.text)} | {_cell(detail)} "
             f"| {_evidence_cell(entry, run_dir)} |"
         )
+    manual_list = manual_check_lines(report, scenarios)
+    manual_section = (
+        "### Manual checks\n\nThe harness couldn't check these, so they need you (on a device, "
+        "in a real mailbox). Each says what to do and what you should see:\n\n"
+        + "\n".join(manual_list)
+        + "\n\n"
+        if manual_list
+        else ""
+    )
     setup = "".join(
         f"- `{run_dir / step['recording']}`: {_cell(step['created'])}\n"
         for step in report.get("setup", [])
@@ -297,6 +381,7 @@ def render_markdown(
         f"{setup}"
         "| Scenario | Verdict | Expected | Observed / reason | Recording or probe |\n"
         "|---|---|---|---|---|\n" + "\n".join(rows) + "\n\n"
+        f"{manual_section}"
         f"Recordings and traces are local to the machine that ran the stage, under "
         f"`{run_dir}/`. Review them before marking this PR ready for review.\n"
     )

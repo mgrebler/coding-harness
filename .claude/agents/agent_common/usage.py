@@ -40,7 +40,7 @@ SPECIFY = "specify"
 UNKNOWN = "unknown"
 AFTER_PIPELINE = "after pipeline"
 STAGES = (SPECIFY, *pipeline_status.STAGES, AFTER_PIPELINE, UNKNOWN)
-_STOPPED_STEPS = (pipeline_status.ESCALATED, pipeline_status.PAUSED)
+_STOPPED_STEPS = (pipeline_status.ESCALATED, pipeline_status.PAUSED, pipeline_status.WAITING)
 HARNESS = "harness"
 INTERACTIVE = "interactive"
 TOKEN_FIELDS = ("input", "cache_write", "cache_read", "output")
@@ -142,12 +142,20 @@ class Timeline:
     def ended_at(self) -> datetime | None:
         """When the pipeline's last step was logged, unless that step left it
         waiting for a human (an escalation or a usage limit). Without a step
-        log, when the last harness session was a final stage's."""
+        log, when the last harness session was a final stage's.
+
+        A validate escalation is the exception: ch-6 hands every report that
+        isn't all PASS to a human that way, so it is how the pipeline usually
+        ends. Counting what followed as validation billed sprognoggin's later
+        PR reviews and next-feature work to validate ($501 over 077-104)."""
         if not self._steps:
             if self._session_stages and self._session_stages[-1] in _FINAL_STAGES:
                 return self._session_times[-1]
             return None
-        if self._steps[-1][1] in _STOPPED_STEPS:
+        stage, step = self._steps[-1]
+        if step in _STOPPED_STEPS and not (
+            stage == "validate" and step == pipeline_status.ESCALATED
+        ):
             return None
         return self._times[-1]
 

@@ -143,12 +143,18 @@ Review the failing test files. Then:
 `ch-4-implement-auto` stops and waits for you (exit 4), rather than spending fix attempts or
 critic iterations, when:
 
-- **An existing test needs changing.** The feature changes behaviour an existing test asserts,
-  and the test phase didn't update it. The implementation agent lists such tests in
-  `specs/NNN-feature/test-updates-needed.md`, and any test case it edited anyway is detected
-  from git. Add a `[TEST]` task per affected file, make each update as a test-phase commit
-  (subject `test: ...`) with its red output, delete that file, and re-run. The tasks agent is
-  told to find these tests up front, so this should be rare.
+- **An existing test needs changing and the automatic update fell short.** When the feature
+  changes behaviour an existing test asserts and the test phase didn't update it, the
+  implementation agent lists the test in `specs/NNN-feature/test-updates-needed.md` (any test
+  case it edited anyway is detected from git). The stage then makes the updates itself: it adds
+  a `[TEST]` task per affected file under "Test updates found during implementation", undoes
+  the implementation's own edits to those files, and has the test agent redo each update as a
+  test-phase commit (subject `test: ...`). The red output is captured against the code from
+  before the implementation, which `.claude/agents/run_against_start.py <start-commit> --
+  <command>` puts in place while the command runs; a setup-only fix with no assertion changed
+  is declared as such instead. A review then checks no assertion was weakened beyond what the
+  spec requires. It stops for you only if a check fails, or after two such passes in a stage;
+  then finish the update by hand the same way, delete that file, and re-run.
 - **CI failed on its environment, not the code**, for example a database refusing connections
   or a full disk. Fix the environment and re-run.
 - **CI passed but skipped whole test files**, which usually means a suite gated on a missing
@@ -215,9 +221,13 @@ This chains the stages — plan, tasks, test, implement, docs, and validate when
 
 The pipeline stops for you in three situations:
 
-- **Pending governance amendments.** If plan.md lists anything under `## Pending Human Approvals`, the pipeline stops before tasks (exit code 4). Agents may never edit `.specify/memory/`. Apply or reject each amendment yourself, replace the list with `None.`, and re-run.
+- **Pending governance amendments.** The plan sorts the governance changes it proposes into two sections. Agents may never edit `.specify/memory/`.
+  - `## Pending Human Approvals`: constitution amendments that add or replace technology, change what a security, privacy, tenancy, residency or cost rule allows, or make a large architectural change. While this lists anything, the pipeline stops before tasks (exit code 4). Apply or reject each amendment yourself, replace the list with `None.`, and re-run. The plan critic fails a plan whose Stack Constraint Check needs an amendment that isn't listed here.
+  - `## Amendments to Apply`: architecture.md and decision-log updates, and constitution wording that only records what the spec already requires. These don't stop the pipeline. Later stages and their critics read them as in force, and they're listed at the end for you to apply.
 - **Escalation.** A stage that runs out of critic iterations writes `specs/NNN-feature/<stage>-escalation.md`. Reply by creating the `-review.md` file it names. Write guidance in it and the fix agent runs next with your review as an authoritative instruction. If you already made the fix yourself, include the line `Resolution: fixed-by-human` and the fix agent is skipped. Each review is used once: it is renamed to `*-consumed-to-<N>.md`.
 - **`[MANUAL]` tasks.** These are left unchecked for you. They cover anything that needs a human or an out-of-repo action, such as approvals, live deploys or manual verification.
+
+Everything else that's cheap to change later, the pipeline decides for itself rather than asking: a setting or environment variable's value, a threshold, limit or timeout, copy, a name, a default. `/ch-specify` and every authoring stage record each such choice as a bullet in `specs/NNN-feature/assumptions.md`, and critics treat a disagreement with one as a non-blocking concern, not a reason to fail. They still ask, or leave open, anything that would mean redoing work: technology, the data model, security, privacy, tenancy, money, irreversible actions, production. At the end, the assumptions and the plan's amendments to apply are listed under "Decisions to confirm", in the pipeline's final message and in the PR description ch-6 writes. Change any assumption in place, and apply the amendments to `.specify/memory/`. A Claude Code session fixing things up after a stop gets the same rule: the `ch-*-auto` skills, every WAITING stop's output, and every escalation file say it.
 
 ---
 
@@ -233,7 +243,7 @@ The pipeline stops for you in three situations:
 | `/ch-3-test-auto` | `/ch-3-test` | test critic → test-quality-review |
 | `/ch-4-implement-auto` | `/speckit-implement` | implement critic → implement-quality-review |
 | `/ch-5-docs-auto` | (none — docs has no plain-generation counterpart) | docs critic |
-| `/ch-6-validate-auto` | (none — opt-in; drives a recorded browser on the deployed preview) | deterministic report check; FAIL/BLOCKED escalates |
+| `/ch-6-validate-auto` | (none — opt-in; drives a recorded browser on the deployed preview) | deterministic report check; FAIL/BLOCKED escalates, manual checks are listed |
 | `/ch-plan-to-implement-auto` | all of the above | all of the above, chained |
 
 The plain `/speckit-specify`, `/speckit-plan`, `/speckit-tasks`, `/speckit-implement`, and `/ch-3-test` commands generate a single artifact with **no critic loop** — use them only if you want to hand-edit before any automated critique runs, not as the default path. `/speckit-specify` also skips the `docs/`-grounding step `/ch-specify` adds.
@@ -689,10 +699,15 @@ For the commit at HEAD, `ch_6_validate_auto.py`:
    after stopping the video, so recordings don't sit on a still page while it writes. A
    success criterion or quickstart section that acceptance scenarios already passed can cite them
    (`covered_by`) instead of being run again. Before each `browser_close` it must save the browser's session back to the
-   file every launch starts from (a hook refuses the close until it has), so an app that renews
-   or rotates its session cookie or refresh token keeps a working session across launches. It
+   file every launch starts from (a hook refuses the close until it has, and refuses once to let
+   the agent finish with browsing unsaved), so an app that renews or rotates its session cookie
+   or refresh token keeps a working session across launches. If a session still ends unsaved,
+   for example out of turns, the harness re-runs `auth_command` and `seed_command` before the
+   next one. It
    writes one verdict per scenario: `PASS`, `FAIL`, `BLOCKED` (with a
-   reason), or — for quickstart sections that only make sense in a local checkout —
+   reason, and `"manual": true` when no browser session could ever check it: a native device or
+   app, a real mailbox, a real Apple/Google/email first sign-in, a physical action, plus a `"check"`
+   with the exact steps and what you should see), or — for quickstart sections that only make sense in a local checkout —
    `NOT_APPLICABLE` (with a reason). It has no Bash and can only read and write inside the run
    directory. The browser server is held to the same limits: its code-running tool
    (`browser_run_code_unsafe`) is denied, it starts in the run directory with `--ignore-roots`
@@ -705,11 +720,15 @@ For the commit at HEAD, `ch_6_validate_auto.py`:
 6. Checks the report: every scenario covered once, a recording on disk for every PASS/FAIL (its
    own `<id>.webm`, or the shared video its `recording` field names), and a recording and
    description for every setup step. An incomplete report gets one retry; still incomplete escalates.
-7. If the project sets `probe_commands` and scenarios are BLOCKED, runs the operator phase (see
-   § Probe commands) to settle the ones a browser can't see.
+7. If scenarios are BLOCKED, runs the operator phase (see § Operator phase) to settle the ones
+   a browser can't see, with a guarded shell. Manual checks are left out.
 8. Posts the report as a PR comment (once per commit). With `fix_rounds` set, FAIL verdicts first
    go to the fix loop (see § Fix loop). Any FAIL/BLOCKED left writes
-   `specs/NNN-feature/ch-6-validate-escalation.md` and exits non-zero.
+   `specs/NNN-feature/ch-6-validate-escalation.md` and exits non-zero. Manual checks don't count:
+   a run with only those left completes, and later commits carry them forward like PASSes. Neither
+   agent stops to ask you anything; what only you can do ends up in one numbered list, under
+   "Manual checks" in the report and in ch-6's log at the end. Each gives the steps and the
+   expected result, with checks on the same device or site next to each other.
 
 The stage never merges and never marks the PR ready for review. It commits nothing after
 choosing the commit to validate (see § Fixtures for the one commit it makes before, and § Fix
@@ -760,8 +779,9 @@ report and, unless a `lock_command` is set, the cached deploy URL; `auth_command
 | `commit_trailer` | no (`Co-Authored-By: Claude <noreply@anthropic.com>`) | Trailer on the fixtures commit; `""` for none. |
 | `disposable_account` | no (`false`) | Set when `auth_command` signs in an account made for this run alone. The agent may then sign out, end sessions or replay credentials for scenarios about them, and gets a `sign_in_again` tool that re-runs `auth_command` for the scenarios after. If `auth_command` makes a new account each time, data created before is in the old one, so the agent runs session-ending scenarios last. |
 | `ignore_untracked` | no | Globs (`*` crosses `/`) for untracked files that don't stop the stage, e.g. `["*.md"]` for notes in the checkout. Changes to tracked files always stop it. |
-| `probe_commands` | no | Named commands the operator agent may run, as `{"<name>": {"command": "...", "description": "..."}}`. See § Probe commands. |
-| `probe_max_turns` | no (150) | Turn budget for the operator agent. |
+| `probe_commands` | no | Optional helper commands for the operator agent, as `{"<name>": {"command": "...", "description": "..."}}`. See § Operator phase. |
+| `probe_max_turns` | no (scaled to the group) | Turn budget for each operator agent. |
+| `operator_forbidden` | no | Regular expressions for commands the operator agent must never run, such as your production profile or account id: `["--profile\\s+prod", "123456789012"]`. See § Operator phase. |
 | `action_commands` | no | Named commands the browser agent may run mid-scenario, same shape as `probe_commands`. See § Action commands. |
 | `fix_rounds` | no (0) | How many times FAIL verdicts go to the fix agent before escalating. See § Fix loop. |
 
@@ -833,45 +853,53 @@ Drafted fixtures are pushed with the branch before anyone has reviewed them. The
 comment says when the validated fixtures are still the agent's draft, so review them along with
 the recordings. Deleting the directory makes the next run draft them again.
 
-### Probe commands
+### Operator phase
 
 Many scenarios have outcomes no browser can see: a database row, a log line, a queue message, an
-alarm. Without help the validation agent marks them BLOCKED and a human checks them afterwards.
-`probe_commands` lets an operator agent check them instead:
+alarm, a scheduled job, a CI check. The browser agent marks them BLOCKED. Then, one fresh agent per
+scenario group, the operator agent settles them the way you would from a terminal. It has a shell
+(`Bash`) with the environment ch-6 runs in, so your development credentials, plus the
+`VALIDATION_*` variables, and it can read the repository (runbooks, infrastructure code, CI
+config). It writes only in the run directory. 103's and 104's reports had 25 of 27 and 32 of 34
+scenarios BLOCKED "needs operator access" when this phase could only run fixed commands.
+
+The harness saves every shell command and its output as `probe-<n>.txt` and tells the agent the
+path. A PASS or FAIL from this phase must name `"method": "probe"` and cite at least one of those
+transcripts. The harness keeps only rewrites of BLOCKED entries that pass that check, so the agent
+can't change a browser verdict. What only you can do, it marks as a manual check with steps (see
+below). Its FAILs go to the fix loop like a browser FAIL.
+
+What it may not do is enforced, not just asked:
+
+- A hook refuses git commands that change anything (commit, push, checkout, reset, stash, …),
+  `gh pr|release|repo|workflow|issue|secret|variable` commands, `cdk`/`terraform`/`pulumi`
+  deploys and destroys, CloudFormation stack changes, the project's `deploy_command`,
+  `lock_command` and `unlock_command`, the Docker commands the harness's Docker guard blocks, and
+  anything matching `operator_forbidden`.
+- After each group, ch-6 compares HEAD and `git status` with their state before the phase. Any
+  change escalates ("Operator Phase Changed the Repository"), and nothing is reverted.
+- The prompt limits it to development and preview environments, and to the test account and the
+  data this run created, and tells it to undo any fault it injects.
+
+Set `operator_forbidden` for your production profile, account id or hostnames: the shell has
+whatever credentials the environment ch-6 runs in has. A project whose governance says validation
+"only drives a browser" needs to amend that.
+
+`probe_commands` are optional helpers the agent also gets, as a `run_probe(name, args)` tool:
 
 ```json
 "probe_commands": {
   "query": {
     "command": "pnpm --filter validation run query",
     "description": "Read-only SQL against the test account's data. Args: one SQL statement."
-  },
-  "logs": {
-    "command": "pnpm --filter validation run logs",
-    "description": "Log lines for a function. Args: function name, minutes back."
   }
 }
 ```
 
-After the browser agent's report checks out, the operator agent gets the BLOCKED entries, the
-spec, the seeded data and each probe's `description`. It has no browser and no shell, and can only
-read and write in the run directory. Its one tool, `run_probe(name, args)`, runs the named
-`command` with the agent's arguments appended, each shell-quoted, with the same environment as the
-other commands plus `VALIDATION_BASE_URL` and a 2-minute limit. The harness saves each run's
-command line, exit status and output as `probe-<n>.txt`. A probe-based PASS or FAIL must name
-`"method": "probe"` and cite at least one of those transcripts. The harness keeps only rewrites of
-BLOCKED entries that pass that check, so the agent can't change a browser verdict.
-
-The commands are the safety boundary, so write them for it:
-
-- **Read-only unless the description says otherwise.** Use a read-only database role or a
-  read-only transaction, not just a prompt rule. A command that does write (e.g. delivering a
-  fixture email) should say so and be scoped to the test account.
-- **Scoped to the test account.** The agent chooses the arguments, so a query command should
-  confine itself to the test account's data rather than trust the SQL it's given.
-- **No secrets in the output.** The agent reads it, and it's saved under the run directory.
-
-A project whose governance says the validation agent "only drives a browser" needs to amend that
-before configuring probes.
+Each runs the named `command` with the agent's arguments appended, each shell-quoted, with the
+same environment as the other commands plus `VALIDATION_BASE_URL` and a 2-minute limit, and is
+saved as a `probe-<n>.txt` transcript too. Keep them read-only unless the description says
+otherwise, scoped to the test account, and without secrets in the output.
 
 ### Members
 
@@ -1023,9 +1051,11 @@ While a `ch-*-auto` stage or `/ch-plan-to-implement-auto` is running, the Claude
 |---|---|
 | `✓` | stage complete (its `*-auto-complete` marker exists) |
 | `▶ <step> i/max · 14m` | running: current step, critic iteration or attempt, time on this step |
+| `▶ implementing T021..T030 (20/57 done) · 9m` | test or implement stage: the task group a fresh session is working on and how many of the stage's tasks are done; `retry` is added when a group that made no progress gets its second and last try |
+| `⏸ waiting for you` | the stage stopped for something only you can do (exit 4); its log says what |
 | `⚠ escalated` | stage wrote an escalation and is waiting for your `-review.md` |
 | `⏸ paused` | hit a Claude usage/session limit; waits for the reset and resumes when it's under 6 hours away, otherwise stops for you to re-run |
-| `✗ stopped at <step>` | the stage's process exited mid-step (CI failure, crash, Ctrl-C) |
+| `✗ stopped at <step>` | the stage's process exited mid-step otherwise (CI failure, crash, Ctrl-C) |
 | `⊘` | stage disabled via `.specify/pipeline.json` `stages` |
 | `·` | not started |
 
@@ -1118,7 +1148,7 @@ Fresh input, cache writes, cache reads and output are separate columns. Cache re
 - **Stage and step:** each response gets the stage and step of the latest `pipeline-status.log` entry at or before it, or, before the first (the log is missing or was cleared after an earlier run), the stage of the latest harness session going by its agent. Before any harness work it's `specify`; a session whose agent names no stage is `unknown`.
   - A harness session keeps the step it started in, even if its last turns land after the next step is logged.
   - Interactive work counts toward the step that was running, or the one it last stopped at. For example, fixing an escalation shows under that stage's `escalated` step.
-  - Interactive work after the harness's last activity, such as PR review, CI fixes or live checks, goes under a final `after pipeline` stage. If the pipeline stopped on an escalation or a usage limit, that work stays with the step that stopped. Without a step log, it moves only when the last harness session was docs or validate.
+  - Interactive work after the harness's last activity, such as PR review, CI fixes or live checks, goes under a final `after pipeline` stage. If the pipeline stopped on an escalation or a usage limit, that work stays with the step that stopped, except a validate escalation: ch-6 hands every report that isn't all PASS to a human that way, so it counts as the pipeline's end. Without a step log, it moves only when the last harness session was docs or validate.
 
 ### Limits
 

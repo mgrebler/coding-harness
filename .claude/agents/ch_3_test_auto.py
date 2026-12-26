@@ -54,10 +54,16 @@ from agent_common.critic_loop import (
     run_two_gate_loop,
 )
 from agent_common.driving_agent import (
+    ASSUME_CHEAP_CHOICES,
     FIX_AGENT_GIT_AND_EXTERNAL_SYSTEM_GUARDRAILS,
     HUMAN_REVIEW_ATTESTATION_GUARDRAIL,
 )
-from agent_common.files import CONSTITUTION_PATH, read_file, read_memory, require_spec_files
+from agent_common.files import (
+    feature_constitution,
+    read_file,
+    read_memory,
+    require_spec_files,
+)
 from agent_common.preflight_checks import (
     oversized_committed_files,
     unchecked_task_lines,
@@ -162,6 +168,7 @@ Key rules:
 - A [TEST] task that updates an existing test: change only the cases it names so they assert
   the new behaviour, and confirm they now fail against the current code, like any new test
 - Do not stop until every [TEST] task your instructions name is marked [x] in tasks.md
+{ASSUME_CHEAP_CHOICES}
 {HUMAN_REVIEW_ATTESTATION_GUARDRAIL}
 """,
         tools=["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
@@ -328,6 +335,8 @@ async def _run_test_agent_if_needed(
         return tasks
     for line in unchecked:
         log(f"  {line.strip()[:120]}")
+    for reason in task_groups.stuck_reasons(spec_dir, unchecked):
+        log(f"  noted: {reason}")
     if _declared_undeliverable(spec_dir):
         log(
             f"WAITING: the test agent says the task(s) below can't be written as failing tests "
@@ -372,8 +381,8 @@ async def run(feature: str):
 
     preflight(spec_dir, feature)
 
-    constitution = read_file(CONSTITUTION_PATH)
-    agents_constitution = ollama.agent_constitution("test")
+    constitution = feature_constitution(spec_dir)
+    agents_constitution = ollama.agent_constitution("test", spec_dir)
     spec = read_file(spec_dir / "spec.md")
     plan = read_file(spec_dir / "plan.md")
     tasks = read_file(spec_dir / "tasks.md")

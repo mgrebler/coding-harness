@@ -53,3 +53,10 @@ incomplete step using result files as idempotency markers.
 - Does not touch code, specs, plans, or tasks — its only output is `docs/`
 - Does not implement critic logic — that lives in `ch_5_docs_auto.py` and its subagents
 - Does not push to remote or open a pull request
+
+## When it stops
+
+When the script exits non-zero (a WAITING stop or an escalation), it prints what to fix.
+While fixing it up, follow the guidance it prints with that (also at the end of any
+escalation file): decide what is cheap to change yourself and record it, and ask only about
+what would mean redoing work.

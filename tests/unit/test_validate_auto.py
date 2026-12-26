@@ -11,9 +11,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / ".claude/agents"))
 import ch_6_validate_auto as va
@@ -117,6 +118,13 @@ class TestPreflight(_ProjectCase):
         (self.spec_dir / "validation-fixtures" / "NONE").write_text("No email in this feature.\n")
         self._preflight()
 
+    def test_operator_forbidden_must_be_valid_patterns(self):
+        self._config({"validation": {**CONFIG, "operator_forbidden": ["prod(", "x"]}})
+        with self.assertRaises(SystemExit):
+            self._preflight()
+        self._config({"validation": {**CONFIG, "operator_forbidden": ["--profile prod"]}})
+        self._preflight()
+
     def test_probe_commands_need_a_command_and_description(self):
         self._config({"validation": {**CONFIG, "probe_commands": {"query": {"command": "q"}}}})
         with self.assertRaises(SystemExit):
@@ -146,7 +154,7 @@ class TestDeploy(_ProjectCase):
         run_dir.mkdir(parents=True, exist_ok=True)
         env = va.hook_env(FEATURE, SHA, FEATURE, 5, self.spec_dir, run_dir)
         with (
-            patch.object(va.subprocess, "run", return_value=_done(returncode, stdout)) as run,
+            patch.object(va, "run_shell", return_value=_done(returncode, stdout)) as run,
             patch.object(va, "log"),
         ):
             url = va.deploy(config, env, run_dir)
@@ -187,7 +195,7 @@ class TestEnvironmentLock(unittest.TestCase):
             calls.append(cmd)
             return _done(lock_rc if cmd == "lock" else unlock_rc)
 
-        with patch.object(va.subprocess, "run", side_effect=run), patch.object(va, "log"):
+        with patch.object(va, "run_shell", side_effect=run), patch.object(va, "log"):
             try:
                 with va.environment_lock(config, {}):
                     calls.append("body")
@@ -219,7 +227,7 @@ class TestEnvironmentLock(unittest.TestCase):
 class TestSeed(_ProjectCase):
     def _seed(self, config, result=None):
         with (
-            patch.object(va.subprocess, "run", return_value=result) as run,
+            patch.object(va, "run_shell", return_value=result) as run,
             patch.object(va, "log"),
         ):
             return va.seed(config, {"VALIDATION_SHA": SHA}, "https://p.example"), run
@@ -447,6 +455,10 @@ class TestAgentNotes(unittest.TestCase):
         self.assertNotIn("PROJECT NOTES", self._instructions(""))
 
 
+async def _no_operator(*_args, **_kwargs):
+    pass
+
+
 class _RunCase(_ProjectCase):
     """End-to-end through run() with every external effect mocked."""
 
@@ -455,7 +467,7 @@ class _RunCase(_ProjectCase):
         reports = iter(reports)
         calls = []
 
-        async def agent(instructions, task, config, mcp, run_dir):
+        async def agent(instructions, task, config, mcp, run_dir, **_):
             calls.append(task)
             report = next(reports)
             for entry in report.get("scenarios", []):
@@ -465,7 +477,7 @@ class _RunCase(_ProjectCase):
 
         return agent, calls
 
-    def _run(self, agent, config=CONFIG, git=None, draft=False, **run_args):
+    def _run(self, agent, config=CONFIG, git=None, draft=False, operator=None, **run_args):
         pr = {"number": 5, "url": "https://gh/pr/5", "body": "", "baseRefName": "main"}
         pr["isDraft"] = draft
         with (
@@ -484,9 +496,10 @@ class _RunCase(_ProjectCase):
             patch.object(va, "ensure_browser"),
             patch.object(va, "login", return_value=Path("s.json")),
             patch.object(va, "run_validation_agent", side_effect=agent),
+            patch.object(va, "run_operator_agent", side_effect=operator or _no_operator),
             patch.object(va.github_pr, "post_comment_once", return_value=True) as comment,
             patch.object(va, "post_usage_report") as self.usage_report,
-            patch.object(va, "log"),
+            patch.object(va, "log") as self.log,
         ):
             try:
                 asyncio.run(va.run(FEATURE, **run_args))
@@ -506,7 +519,7 @@ class TestRun(_RunCase):
         report = {"scenarios": [{"id": "US1-AS1", "verdict": "PASS", "observed": "ok"}]}
         (run_dir / "report.json").write_text(json.dumps(report))
         agent, calls = self._agent_writing()
-        with patch.object(va.subprocess, "run") as hooks:
+        with patch.object(va, "run_shell") as hooks:
             exited, _, _, comment = self._run(agent, config=LOCKED)
         self.assertIsNone(exited)
         self.deploy.assert_not_called()
@@ -520,7 +533,7 @@ class TestRun(_RunCase):
             "scenarios": [{"id": "US1-AS1", "verdict": "PASS", "observed": "ok", "record": 1}]
         }
         agent, _ = self._agent_writing(passing)
-        with patch.object(va.subprocess, "run", return_value=_done()) as hooks:
+        with patch.object(va, "run_shell", return_value=_done()) as hooks:
             self.assertIsNone(self._run(agent, config=LOCKED)[0])
         self.assertEqual([c.args[0] for c in hooks.call_args_list], ["lock", "unlock"])
 
@@ -554,6 +567,7 @@ class TestRun(_RunCase):
         comment.assert_called_once()
         escalation = (self.spec_dir / va.ESCALATION_FILENAME).read_text()
         self.assertIn("US1-AS1** FAIL: gone", escalation)
+        self.assertIn("assumptions.md", escalation)
         self.assertFalse((self.spec_dir / "ch-6-validate-auto-complete").exists())
 
     def test_incomplete_report_gets_one_retry(self):
@@ -574,7 +588,7 @@ class TestRun(_RunCase):
         }
         write, calls = self._agent_writing(partial, passing)
 
-        async def agent(instructions, task, config, mcp, run_dir):
+        async def agent(instructions, task, config, mcp, run_dir, **_):
             await write(instructions, task, config, mcp, run_dir)
             if len(calls) == 1:
                 raise va.ResultError("Reached maximum number of turns (300)")
@@ -635,46 +649,174 @@ BLOCKED_REPORT = {
 
 
 class TestOperatorPhase(_RunCase):
-    def _operator(self, verdict, cite_transcript=True):
-        """A fake operator agent that runs a real probe and rewrites the entry."""
+    """103 and 104 ended 25 of 27 and 32 of 34 BLOCKED "needs operator access":
+    the operator phase could only run fixed probes, and settled none."""
+
+    def _operator(self, verdict, cite_transcript=True, ids=("US1-AS1",)):
+        """A fake operator agent that runs a command through the transcript hook
+        and rewrites the entries."""
         run_dir = self.spec_dir / "validation" / SHA[:12]
-        self.queries = []
+        self.operator_calls = []
 
-        async def stream(_query):
-            transcript, output = va.run_probe("echo", ["saved row 1"], dict(os.environ), run_dir)
-            self.queries.append(output)
-            entry = {
-                "id": "US1-AS1",
-                "verdict": verdict,
-                "method": "probe",
-                "observed": "the row is saved",
-                "evidence": [str(transcript)] if cite_transcript else [],
-            }
-            (run_dir / "report.json").write_text(json.dumps({"scenarios": [entry]}))
+        async def operator(instructions, task, config, servers, run_dir_arg, **_):
+            self.operator_calls.append(task)
+            hook = va._operator_transcript_hook(run_dir)
+            result = await hook(
+                {
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "aws logs filter-log-events"},
+                    "tool_response": {"stdout": "saved row 1", "stderr": ""},
+                },
+                None,
+                None,
+            )
+            transcript = result["hookSpecificOutput"]["additionalContext"].split(": ", 1)[1]
+            report = json.loads((run_dir / "report.json").read_text())
+            for entry in report["scenarios"]:
+                if entry["id"] in ids and entry["id"] in task:
+                    entry.update(
+                        verdict=verdict,
+                        method="probe",
+                        observed="the row is saved",
+                        evidence=[transcript] if cite_transcript else [],
+                    )
+            (run_dir / "report.json").write_text(json.dumps(report))
 
-        return patch.multiple(va, stream_query=stream, query=lambda **_: None)
+        return operator
 
-    def test_probe_verdict_settles_a_blocked_scenario(self):
-        with self._operator("PASS"):
-            exited, _, _, comment = self._run(self._agent_writing(BLOCKED_REPORT)[0], PROBES)
+    def test_operator_verdict_settles_a_blocked_scenario_without_probes(self):
+        exited, _, _, comment = self._run(
+            self._agent_writing(BLOCKED_REPORT)[0], operator=self._operator("PASS")
+        )
         self.assertIsNone(exited)
-        self.assertIn("saved row 1", self.queries[0])
-        report = json.loads((self.spec_dir / "validation" / SHA[:12] / "report.json").read_text())
+        run_dir = self.spec_dir / "validation" / SHA[:12]
+        report = json.loads((run_dir / "report.json").read_text())
         self.assertEqual(report["scenarios"][0]["verdict"], "PASS")
         self.assertEqual(report["operator_phase"], "done")
+        self.assertIn("saved row 1", (run_dir / "probe-1.txt").read_text())
         self.assertIn("probe: ", comment.call_args[0][1])
 
-    def test_probe_verdict_without_a_transcript_is_discarded(self):
-        with self._operator("PASS", cite_transcript=False):
-            exited, *_ = self._run(self._agent_writing(BLOCKED_REPORT)[0], PROBES)
+    def test_operator_verdict_without_a_transcript_is_discarded(self):
+        exited, *_ = self._run(
+            self._agent_writing(BLOCKED_REPORT)[0],
+            operator=self._operator("PASS", cite_transcript=False),
+        )
         self.assertEqual(exited, 1)
         self.assertIn("US1-AS1** BLOCKED", (self.spec_dir / va.ESCALATION_FILENAME).read_text())
 
-    def test_not_run_without_probe_commands(self):
-        with self._operator("PASS"):
-            exited, *_ = self._run(self._agent_writing(BLOCKED_REPORT)[0])
+    def test_each_scenario_group_gets_its_own_operator_agent(self):
+        (self.spec_dir / "spec.md").write_text(
+            SPEC + "\n### User Story 2 - Share (Priority: P2)\n\n**Acceptance Scenarios**:\n\n"
+            "1. **Given** a saved search, **When** I share it, **Then** it is sent\n"
+        )
+        blocked = {
+            "scenarios": [
+                {"id": "US1-AS1", "verdict": "BLOCKED", "reason": "needs operator access"},
+                {"id": "US2-AS1", "verdict": "BLOCKED", "reason": "needs operator access"},
+            ]
+        }
+        operator = self._operator("PASS", ids=("US1-AS1", "US2-AS1"))
+        self.assertIsNone(self._run(self._agent_writing(blocked, blocked)[0], operator=operator)[0])
+        self.assertEqual(len(self.operator_calls), 2)
+
+    def test_a_changed_repository_escalates(self):
+        state = {"dirty": False}
+
+        def git(*args):
+            if args == ("rev-parse", "HEAD"):
+                return SHA
+            if args[:1] == ("status",):
+                return " M src/app.ts" if state["dirty"] else ""
+            return FEATURE
+
+        async def editing_operator(*_args, **_kwargs):
+            state["dirty"] = True
+
+        exited, *_ = self._run(
+            self._agent_writing(BLOCKED_REPORT)[0], git=git, operator=editing_operator
+        )
         self.assertEqual(exited, 1)
-        self.assertEqual(self.queries, [])
+        escalation = (self.spec_dir / va.ESCALATION_FILENAME).read_text()
+        self.assertIn("src/app.ts", escalation)
+
+    def test_manual_checks_are_printed_with_their_steps(self):
+        manual = {
+            "scenarios": [
+                {
+                    "id": "US1-AS1",
+                    "verdict": "BLOCKED",
+                    "reason": "needs an iPhone",
+                    "manual": True,
+                    "check": {"steps": ["Open the app on an iPhone"], "expected": "It opens"},
+                }
+            ]
+        }
+        self.assertIsNone(self._run(self._agent_writing(manual)[0])[0])
+        logged = "\n".join(str(c.args[0]) for c in self.log.call_args_list)
+        self.assertIn("   - Open the app on an iPhone\n   Expected: It opens", logged)
+
+    def test_only_manual_checks_left_skips_the_phase(self):
+        manual = {
+            "scenarios": [
+                {
+                    "id": "US1-AS1",
+                    "verdict": "BLOCKED",
+                    "reason": "needs an iPhone",
+                    "manual": True,
+                    "check": {"steps": ["Open the app on an iPhone"], "expected": "It opens"},
+                }
+            ]
+        }
+        operator = self._operator("PASS")
+        self.assertIsNone(self._run(self._agent_writing(manual)[0], operator=operator)[0])
+        self.assertEqual(self.operator_calls, [])
+
+
+GUARDED = {**LOCKED, "operator_forbidden": [r"--profile\s+prod"]}
+
+
+class TestOperatorGuards(unittest.TestCase):
+    def _decide(self, command):
+        hook = va._operator_bash_guard(GUARDED)
+        result = asyncio.run(
+            hook({"tool_name": "Bash", "tool_input": {"command": command}}, 1, None)
+        )
+        return "deny" if result else "allow"
+
+    def test_changes_to_the_repository_deploys_and_red_lines_are_refused(self):
+        for command in (
+            "git commit -am fix",
+            "git push origin HEAD",
+            "git -C . checkout main",
+            "git log -1; git branch -D old",
+            "cd infra && npx cdk deploy --all",
+            "terraform destroy",
+            "deploy",
+            "pnpm lock && unlock",
+            "aws logs tail x --profile  prod",
+            "gh pr merge 5",
+        ):
+            with self.subTest(command):
+                self.assertEqual(self._decide(command), "deny")
+
+    def test_a_long_run_of_options_is_checked_quickly(self):
+        start = time.monotonic()
+        self.assertEqual(self._decide("git " + "-C -! " * 40 + "status"), "allow")
+        self.assertEqual(self._decide("git -C . -c core.pager=cat commit -m x"), "deny")
+        self.assertLess(time.monotonic() - start, 1)
+
+    def test_looking_is_allowed(self):
+        for command in (
+            "aws logs filter-log-events --log-group-name /aws/lambda/dev-api",
+            "git log --oneline -5",
+            "git diff HEAD~1 -- src/",
+            "git branch --list",
+            "git -C . status",
+            "gh run list --limit 3",
+            "psql -c 'select 1'",
+        ):
+            with self.subTest(command):
+                self.assertEqual(self._decide(command), "allow")
 
 
 class TestMergeOperatorVerdicts(unittest.TestCase):
@@ -696,6 +838,14 @@ class TestMergeOperatorVerdicts(unittest.TestCase):
             merged = va.merge_operator_verdicts(before, after, scenarios, Path(d))
         self.assertEqual(merged["scenarios"][0], before["scenarios"][0])
         self.assertEqual(merged["scenarios"][1]["reason"], "no probe shows it")
+
+    def test_a_manual_check_is_left_as_it_was(self):
+        scenarios = [va.vr.Scenario("US1-AS1", "a")]
+        manual = {"id": "US1-AS1", "verdict": "BLOCKED", "reason": "device", "manual": True}
+        after = {"scenarios": [{"id": "US1-AS1", "verdict": "BLOCKED", "reason": "still"}]}
+        with tempfile.TemporaryDirectory() as d, patch.object(va, "log"):
+            merged = va.merge_operator_verdicts({"scenarios": [manual]}, after, scenarios, Path(d))
+        self.assertEqual(merged["scenarios"], [manual])
 
 
 class TestRunProbe(unittest.TestCase):
@@ -732,6 +882,13 @@ class TestPrDescription(_ProjectCase):
         again, describe = self._body(_describe)
         self.assertEqual(again, body)
         describe.assert_not_called()
+
+    def test_lists_the_decisions_to_confirm(self):
+        """Assumed values and amendments to apply are reviewed at the end, in the PR."""
+        (self.spec_dir / "assumptions.md").write_text("- retry limit (implement): assumed 3\n")
+        body, _ = self._body(_describe)
+        self.assertIn("## Decisions to confirm", body)
+        self.assertIn("- retry limit (implement): assumed 3", body)
 
     def test_agent_failure_falls_back_to_a_regenerable_stub(self):
         async def broken(instructions, run_dir):
@@ -1121,6 +1278,45 @@ class TestSessionSaveGate(unittest.TestCase):
                 self._call(hook, f"{va.BROWSER_TOOL_PREFIX}snapshot")
                 self.assertEqual(self._call(hook, va.CLOSE_BROWSER_TOOL), "allow")
 
+    def test_the_agent_may_not_finish_with_unsaved_browsing(self):
+        """100: the US3 session browsed, then ended without saving or closing; the
+        next session launched from a rotated-out cookie and the run escalated."""
+        with tempfile.TemporaryDirectory() as d:
+            state = {}
+            hook = va._session_save_gate(Path(d), state)
+            stop = va._unsaved_session_stop_hook(state)
+
+            def finish(active=False):
+                return asyncio.run(stop({"stop_hook_active": active}, None, None))
+
+            self.assertEqual(finish(), {})
+            self._call(hook, f"{va.BROWSER_TOOL_PREFIX}navigate")
+            self.assertEqual(finish()["decision"], "block")
+            self.assertEqual(finish(active=True), {})
+            self._call(hook, va.SAVE_SESSION_TOOL, filename=va.STORAGE_STATE_FILENAME)
+            self.assertEqual(finish(), {})
+            self._call(hook, va.SIGN_IN_TOOL)
+            self._call(hook, f"{va.BROWSER_TOOL_PREFIX}snapshot")
+            self.assertEqual(finish(), {})
+
+    def test_a_session_that_still_ended_unsaved_is_restarted(self):
+        """Running out of turns mid-scenario ends the session past the stop check."""
+        for unsaved in (True, False):
+            restart = AsyncMock()
+
+            async def agent(*_args, session_state, unsaved=unsaved, **_):
+                session_state["unsaved"] = unsaved
+                raise va.ResultError("Reached maximum number of turns (5)")
+
+            with (
+                patch.object(va, "run_validation_agent", side_effect=agent),
+                patch.object(va, "log"),
+            ):
+                asyncio.run(
+                    va._run_until_out_of_turns("i", "t", {"max_turns": 5}, {}, Path("/r"), restart)
+                )
+            self.assertEqual(restart.await_count, int(unsaved))
+
     def test_after_signing_in_again_the_browser_closes_without_saving(self):
         with tempfile.TemporaryDirectory() as d:
             hook = va._session_save_gate(Path(d))
@@ -1152,7 +1348,7 @@ class TestDisposableAccount(_RunCase):
 
         servers = []
 
-        async def agent(instructions, task, config, mcp, run_dir):
+        async def agent(instructions, task, config, mcp, run_dir, **_):
             servers.append(sorted(mcp))
             entries = [{"id": "US1-AS1", "verdict": "PASS", "observed": "ok"}]
             (run_dir / "US1-AS1.webm").write_bytes(b"x")
@@ -1210,12 +1406,15 @@ class TestScenarioGroups(_RunCase):
         """Writes only its own group's entries, as if it overwrote report.json."""
         calls = []
 
-        async def agent(instructions, task, config, mcp, run_dir):
+        async def agent(instructions, task, config, mcp, run_dir, **_):
             calls.append((task, instructions))
             entries = []
             for sid in _ids(task):
                 verdict = (verdicts or {}).get(sid, "PASS")
                 entry = {"id": sid, "verdict": verdict, "observed": "ok"}
+                if verdict == "MANUAL":
+                    entry = {"id": sid, "verdict": "BLOCKED", "reason": "device", "manual": True}
+                    entry["check"] = {"steps": ["On an iPhone, open the app"], "expected": "ok"}
                 if sid == "SC-001":
                     entry["covered_by"] = ["US1-AS1"]
                 else:
@@ -1261,6 +1460,25 @@ class TestScenarioGroups(_RunCase):
         shutil.rmtree(self.spec_dir / "validation" / fixed[:12])
         self.assertIsNone(self._run(agent, git=git, full=True)[0])
         self.assertEqual(len(calls), 3)
+
+    def test_manual_checks_alone_complete_the_stage_and_are_carried_forward(self):
+        agent, _ = self._agent({"US2-AS1": "MANUAL", "US1-AS1": "FAIL"})
+        self.assertEqual(self._run(agent)[0], 1)
+        fixed = "d" * 40
+
+        def git(*args):
+            if args == ("rev-parse", "HEAD"):
+                return fixed
+            if args[0] == "rev-list":
+                return SHA
+            return "" if args[0] == "diff" else FEATURE
+
+        agent, calls = self._agent()
+        self.assertIsNone(self._run(agent, git=git)[0])
+        self.assertEqual([_ids(t) for t, _ in calls], [["US1-AS1"], ["SC-001"]])
+        report = json.loads((self.spec_dir / "validation" / fixed[:12] / "report.json").read_text())
+        manual = next(e for e in report["scenarios"] if e["id"] == "US2-AS1")
+        self.assertEqual((manual["manual"], manual["carried_from"]), (True, SHA[:12]))
 
 
 class TestMemberSwitching(unittest.TestCase):
@@ -1318,7 +1536,7 @@ class TestActionCommands(_RunCase):
         }
         servers = []
 
-        async def agent(instructions, task, config, mcp, run_dir):
+        async def agent(instructions, task, config, mcp, run_dir, **_):
             servers.append((sorted(mcp), instructions))
             (run_dir / "US1-AS1.webm").write_bytes(b"x")
             entries = [{"id": "US1-AS1", "verdict": "PASS", "observed": "ok"}]
