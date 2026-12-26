@@ -112,11 +112,9 @@ def check(command: str) -> str | None:
     return None
 
 
-async def sdk_pre_tool_use_hook(input_data: dict, tool_use_id, context) -> dict:
-    """claude_agent_sdk PreToolUse callback form of check()."""
-    reason = check((input_data.get("tool_input") or {}).get("command", ""))
-    if reason is None:
-        return {}
+def deny(reason: str) -> dict:
+    """A claude_agent_sdk PreToolUse hook's answer refusing the call; the agent
+    sees reason."""
     return {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
@@ -124,6 +122,12 @@ async def sdk_pre_tool_use_hook(input_data: dict, tool_use_id, context) -> dict:
             "permissionDecisionReason": reason,
         }
     }
+
+
+async def sdk_pre_tool_use_hook(input_data: dict, tool_use_id, context) -> dict:
+    """claude_agent_sdk PreToolUse callback form of check()."""
+    reason = check((input_data.get("tool_input") or {}).get("command", ""))
+    return {} if reason is None else deny(reason)
 
 
 _SCRIPT = '"$CLAUDE_PROJECT_DIR/.claude/agents/agent_common/docker_guard.py"'

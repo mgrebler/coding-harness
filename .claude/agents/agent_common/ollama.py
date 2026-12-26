@@ -302,7 +302,7 @@ def load_validation_config() -> dict | None:
     return validation if isinstance(validation, dict) else None
 
 
-def agent_constitution(stage: str) -> str:
+def agent_constitution(stage: str, spec_dir: Path | None = None) -> str:
     """constitution.md as `stage`'s authoring agents (generation, revision,
     fix) see it: only the sections .specify/pipeline.json's
     constitution_sections.<stage> names, or all of it. The whole document was
@@ -312,7 +312,8 @@ def agent_constitution(stage: str) -> str:
     headings = sections.get(stage) if isinstance(sections, dict) else None
     if not (isinstance(headings, list) and all(isinstance(h, str) for h in headings)):
         headings = []
-    return files.constitution_excerpt(files.read_file(files.CONSTITUTION_PATH), headings)
+    excerpt = files.constitution_excerpt(files.read_file(files.CONSTITUTION_PATH), headings)
+    return files.with_accepted_amendments(excerpt, spec_dir) if spec_dir else excerpt
 
 
 def load_allowed_skipped_tests() -> list[str]:

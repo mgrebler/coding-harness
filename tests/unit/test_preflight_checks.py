@@ -164,6 +164,29 @@ class TestPendingHumanApprovals(unittest.TestCase):
     def test_plan_without_the_section_has_nothing_pending(self):
         self.assertEqual(pc.pending_human_approvals("## Summary\n- a\n"), [])
 
+    STACK_PLAN = (
+        "## Pending Human Approvals\n\nNone.\n\n"
+        "## Amendments to Apply\n\n- architecture.md §1: the transcription route\n\n"
+        "### Stack Constraint Check\n\n"
+        "| Dependency/tool named in this plan | In constitution §2? | Amendment needed? |\n"
+        "| --- | --- | --- |\n"
+        "| TypeScript | Yes (Language) | No |\n"
+        "| **Amazon Transcribe** (batch, ap-southeast-2) | **No** | **Yes: Amendment A** |\n\n"
+        "## Project Structure\n"
+    )
+
+    def test_amendments_to_apply_never_stop_tasks(self):
+        self.assertEqual(pc.pending_human_approvals(self.STACK_PLAN), [])
+
+    def test_new_technology_must_be_listed_as_pending(self):
+        """New technology needs a human first, even if the plan files it as an
+        amendment to apply at the end."""
+        unlisted = pc.unlisted_stack_amendments(self.STACK_PLAN)
+        self.assertEqual(len(unlisted), 1)
+        self.assertIn("Amazon Transcribe", unlisted[0])
+        listed = self.STACK_PLAN.replace("None.", "- Constitution §2: add Amazon Transcribe")
+        self.assertEqual(pc.unlisted_stack_amendments(listed), [])
+
 
 class TestRevisionRegressions(unittest.TestCase):
     PLAN = "## Summary\nx\n## Constitution Check\n| a |\n## Project Structure\ny\n"
@@ -206,6 +229,10 @@ class TestRedStateIssue(unittest.TestCase):
     def test_regression_guard_declaration_does_not_excuse_an_infra_failure(self):
         artifact = "§19 REGRESSION-GUARD EXCEPTION\nError: connect ECONNREFUSED 127.0.0.1:5432"
         self.assertIsNotNone(pc.red_state_issue(artifact))
+
+    def test_a_setup_only_test_update_needs_no_failing_run(self):
+        artifact = "No red state (setup-only): the helper's role name was misspelt\nTests 9 passed"
+        self.assertIsNone(pc.red_state_issue(artifact))
 
 
 class TestTaskFormatAnalysis(unittest.TestCase):

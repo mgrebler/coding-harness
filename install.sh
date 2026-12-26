@@ -176,6 +176,7 @@ manage_gitignore() {
 .claude/agents/agent_common/
 .claude/agents/ch_*.py
 .claude/agents/usage_report.py
+.claude/agents/run_against_start.py
 .claude/agents/semble-search.md
 
 # .claude/skills — harness-owned skill dirs, matched by naming convention so new

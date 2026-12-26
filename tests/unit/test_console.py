@@ -110,6 +110,38 @@ class TestStreamSubprocess(unittest.TestCase):
             )
 
 
+class TestRunShell(unittest.TestCase):
+    PY = f'"{sys.executable}" -c'
+
+    def test_logs_stdout_and_stderr_and_returns_stdout_only_when_captured(self):
+        command = f"{self.PY} \"import sys; print('out'); print('err', file=sys.stderr)\""
+        for capture, stdout in ((True, "out\n"), (False, None)):
+            buf = io.StringIO()
+            with self.subTest(capture=capture), redirect_stdout(buf):
+                result = console.run_shell(command, env=None, timeout=10, capture=capture)
+            self.assertEqual((result.returncode, result.stdout), (0, stdout))
+            self.assertIn("out", buf.getvalue())
+            self.assertIn("err", buf.getvalue())
+
+    def test_propagates_exit_code_and_env(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            result = console.run_shell(
+                f"{self.PY} \"import os, sys; print(os.environ['X']); sys.exit(4)\"",
+                env={**__import__("os").environ, "X": "seen"},
+                timeout=10,
+            )
+        self.assertEqual(result.returncode, 4)
+        self.assertIn("seen", buf.getvalue())
+
+    def test_timeout_kills_the_command_and_its_children(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf), self.assertRaises(console.subprocess.TimeoutExpired):
+            console.run_shell(
+                f'{self.PY} "import time; time.sleep(30)" & wait', env=None, timeout=0.3
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -17,7 +17,11 @@ Exit codes:
 import re
 from pathlib import Path
 
-from agent_common.files import CONSTITUTION_PATH, read_changed_files, read_memory, read_required
+from agent_common.files import (
+    read_changed_files,
+    read_feature_files,
+    read_memory,
+)
 from agent_common.git import get_changed_files
 from agent_common.ollama import run_local_critic_cli
 from agent_common.project_conventions import looks_like_test_file, resolve_test_dirs
@@ -247,10 +251,8 @@ def main():
         test files that already existed on main as their diff. Changed test
         content itself is never dropped."""
         feature = spec_dir.name
-        constitution, spec, plan, tasks = read_required(
-            "ch-3-test-critic",
-            CONSTITUTION_PATH,
-            *(spec_dir / name for name in ("spec.md", "plan.md", "tasks.md")),
+        constitution, spec, plan, tasks = read_feature_files(
+            "ch-3-test-critic", spec_dir, "spec.md", "plan.md", "tasks.md"
         )
         architecture = (
             read_memory("architecture")

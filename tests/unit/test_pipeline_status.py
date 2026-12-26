@@ -20,7 +20,9 @@ LIVE_PID = os.getpid()
 DEAD_PID = 2**22 + 12345
 
 
-def _entry(stage, step, ts="2026-10-30T11:46:00Z", pid=LIVE_PID, iteration=None, max_it=None):
+def _entry(
+    stage, step, ts="2026-10-30T11:46:00Z", pid=LIVE_PID, iteration=None, max_it=None, detail=None
+):
     return {
         "ts": ts,
         "pid": pid,
@@ -28,6 +30,7 @@ def _entry(stage, step, ts="2026-10-30T11:46:00Z", pid=LIVE_PID, iteration=None,
         "step": step,
         "iteration": iteration,
         "max_iterations": max_it,
+        "detail": detail,
     }
 
 
@@ -114,6 +117,14 @@ class TestRender(_ProjectCase):
         rendered = self._render()
         self.assertIn("plan ⚠ escalated", rendered)
         self.assertIn("tasks ⏸ paused (usage limit)", rendered)
+
+    def test_waiting_for_human_action_is_not_a_crash(self):
+        self._log(_entry("implement", pipeline_status.WAITING, pid=DEAD_PID))
+        self.assertIn("implement ⏸ waiting for you", self._render())
+
+    def test_a_detail_follows_the_step(self):
+        self._log(_entry("implement", "implementing", detail="T021..T030, 20/57 done"))
+        self.assertIn("implement ▶ implementing T021..T030, 20/57 done · 14m", self._render())
 
     def test_completion_marker_beats_stale_entry(self):
         self._complete("ch-1-plan")

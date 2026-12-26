@@ -62,6 +62,20 @@ class TestPlanCriticPrompt(PromptBuilderCommonTests, unittest.TestCase):
     def test_plan_content_injected(self):
         self.assertIn("MY_PLAN", self._build(plan="MY_PLAN"))
 
+    def test_checks_which_amendments_may_wait_for_the_end(self):
+        self.assertIn("## Amendments to Apply", self._build())
+
+    def test_new_technology_filed_to_apply_at_the_end_is_flagged(self):
+        plan = (
+            "## Pending Human Approvals\n\nNone.\n\n"
+            "| Dependency | In §2? | Amendment needed? |\n| --- | --- | --- |\n"
+            "| Amazon Transcribe | No | Yes |\n"
+        )
+        prompt = self._build(plan=plan)
+        self.assertIn("Pre-computed", prompt)
+        self.assertIn("Amazon Transcribe", prompt.split("Pre-computed", 1)[1])
+        self.assertNotIn("Pre-computed", self._build(plan="## Pending Human Approvals\nNone.\n"))
+
     def test_traceability_rule_present(self):
         self.assertIn("Traceability", self._build())
 

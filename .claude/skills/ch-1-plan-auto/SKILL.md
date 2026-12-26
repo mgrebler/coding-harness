@@ -53,3 +53,10 @@ incomplete step using result files as idempotency markers.
 - Does not implement planning or critic logic — that lives in ch_1_plan_auto.py and its subagents
 - Does not proceed to task generation — run `/ch-2-tasks-auto` after reviewing `plan.md`
 - Does not push to remote
+
+## When it stops
+
+When the script exits non-zero (a WAITING stop or an escalation), it prints what to fix.
+While fixing it up, follow the guidance it prints with that (also at the end of any
+escalation file): decide what is cheap to change yourself and record it, and ask only about
+what would mean redoing work.

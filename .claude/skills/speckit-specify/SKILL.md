@@ -117,10 +117,16 @@ Given that feature description, do this:
        Identify: actors, actions, data, constraints
     3. For unclear aspects:
        - Make informed guesses based on context and industry standards
-       - Only mark with [NEEDS CLARIFICATION: specific question] if:
-         - The choice significantly impacts feature scope or user experience
+       - Only mark with [NEEDS CLARIFICATION: specific question] if changing the answer
+         after the feature is built would mean redoing work (scope, user types and
+         permissions, data kept, security/privacy, money), and:
          - Multiple reasonable interpretations exist with different implications
          - No reasonable default exists
+       - Never ask about what is cheap to change later: a setting or environment
+         variable's value, a threshold, limit or timeout, copy, a name, a default. Pick
+         the sensible value, write it in the Assumptions section, and also append a bullet
+         to `SPECIFY_FEATURE_DIRECTORY/assumptions.md` (`- <what> (specify): assumed <value>; alternative
+         <other>; change it in <where>`) so it is confirmed at the end of the pipeline
        - **LIMIT: Maximum 3 [NEEDS CLARIFICATION] markers total**
        - Prioritize clarifications by impact: scope > security/privacy > user experience > technical details
     4. Fill User Scenarios & Testing section
@@ -286,8 +292,8 @@ When creating this spec from a user prompt:
 
 1. **Make informed guesses**: Use context, industry standards, and common patterns to fill gaps
 2. **Document assumptions**: Record reasonable defaults in the Assumptions section
-3. **Limit clarifications**: Maximum 3 [NEEDS CLARIFICATION] markers - use only for critical decisions that:
-   - Significantly impact feature scope or user experience
+3. **Limit clarifications**: Maximum 3 [NEEDS CLARIFICATION] markers - use only for decisions that:
+   - Would mean redoing work if changed after the feature is built
    - Have multiple reasonable interpretations with different implications
    - Lack any reasonable default
 4. **Prioritize clarifications**: scope > security/privacy > user experience > technical details
@@ -304,6 +310,7 @@ When creating this spec from a user prompt:
 - Error handling: User-friendly messages with appropriate fallbacks
 - Authentication method: Standard session-based or OAuth2 for web apps
 - Integration patterns: Use project-appropriate patterns (REST/GraphQL for web services, function calls for libraries, CLI args for tools, etc.)
+- Settings and values: environment variables, thresholds, limits, timeouts, copy and names (also listed in `SPECIFY_FEATURE_DIRECTORY/assumptions.md`)
 
 ### Success Criteria Guidelines
 

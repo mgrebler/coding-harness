@@ -41,9 +41,14 @@ from agent_common.critic_loop import (
     run_single_gate_loop,
 )
 from agent_common.driving_agent import (
+    ASSUME_CHEAP_CHOICES,
     HUMAN_REVIEW_ATTESTATION_GUARDRAIL,
 )
-from agent_common.files import CONSTITUTION_PATH, read_file, require_spec_files
+from agent_common.files import (
+    feature_constitution,
+    read_file,
+    require_spec_files,
+)
 from agent_common.preflight_checks import (
     discard_accepted_format_findings,
     pending_human_approvals,
@@ -135,7 +140,9 @@ Key rules:
   that pin the old behaviour. For each affected test file, add a [TEST] task in the phase
   that makes the change, before its [IMPL] task: "Update <file>: <which cases, and what they
   must now assert>". The implement stage may not change a test case, so a test missed here
-  stops the pipeline at implementation
+  costs it an extra update pass or a stop. Grep the code behind the validation commands in
+  .specify/pipeline.json (sign-in checks, seeds) too, and give any of it that pins the old
+  behaviour an [IMPL] task: 093's removed account menu broke the sign-in check
 - Organise tasks by phase: Setup → Foundational → one phase per user story (in spec priority order) → Polish
 - Every task must follow the checklist format: - [ ] T### [tags] Description — file/path
 - Tag tasks by this grammar:
@@ -144,6 +151,7 @@ Key rules:
 - Include a Checkpoint at the end of each phase with a concrete runnable verification command
 - Write tasks.md to the correct specs/$FEATURE/ path
 - Do not stop until tasks.md is written to disk
+{ASSUME_CHEAP_CHOICES}
 {HUMAN_REVIEW_ATTESTATION_GUARDRAIL}
 """,
         tools=["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
@@ -227,8 +235,8 @@ async def run(feature: str):
 
     force_regen = preflight(spec_dir, feature)
 
-    constitution = read_file(CONSTITUTION_PATH)
-    agents_constitution = ollama.agent_constitution("tasks")
+    constitution = feature_constitution(spec_dir)
+    agents_constitution = ollama.agent_constitution("tasks", spec_dir)
     spec = read_file(spec_dir / "spec.md")
     plan = read_file(spec_dir / "plan.md")
 

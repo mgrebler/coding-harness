@@ -34,9 +34,10 @@ What this stage does, for the commit at HEAD:
      writing one verdict per scenario to report.json: a fresh agent per user
      story, then one for the criteria and quickstart. Each first checks the
      preview is fit to validate on, and stops with a setup_problem if not.
-  5. When the project sets validation.probe_commands, has an operator agent
-     settle BLOCKED scenarios with those commands (its only tool), citing
-     the transcripts the harness saves for each probe.
+  5. Has an operator agent, one per scenario group, settle what the browser
+     left BLOCKED with a guarded shell (no repository changes, deploys or
+     operator_forbidden commands), citing the transcripts the harness saves
+     for each command. probe_commands are optional helpers.
   6. Checks that report deterministically, posts it as one PR comment, and
      escalates any FAIL/BLOCKED scenario for a human — after, when
      validation.fix_rounds is set and the PR is still a draft, letting a fix
@@ -89,15 +90,28 @@ from claude_agent_sdk import (
     tool,
 )
 
-from agent_common import github_pr, local_agent_loop, ollama, pipeline_status, usage
+from agent_common import docker_guard, github_pr, local_agent_loop, ollama, pipeline_status, usage
 from agent_common import validation_report as vr
-from agent_common.console import SessionLimitError, make_logger, setup_log_file, stream_query
+from agent_common.console import (
+    SessionLimitError,
+    make_logger,
+    run_shell,
+    setup_log_file,
+    stream_query,
+)
 from agent_common.critic_loop import run_cli
 from agent_common.driving_agent import (
     FIX_AGENT_GIT_AND_EXTERNAL_SYSTEM_GUARDRAILS,
     HUMAN_REVIEW_ATTESTATION_GUARDRAIL,
 )
-from agent_common.files import read_file, read_optional, require_spec_files, write_file
+from agent_common.files import (
+    decisions_to_confirm,
+    fix_up_guidance,
+    read_file,
+    read_optional,
+    require_spec_files,
+    write_file,
+)
 from agent_common.followup import FOLLOWUP_FILENAME
 from agent_common.git import branch_changes
 from agent_common.github_deployment_url import SUPERSEDED_EXIT_CODE
@@ -228,6 +242,19 @@ def _config_type_problem(config: dict) -> str | None:
     rounds = config.get("fix_rounds", 0)
     if not (isinstance(rounds, int) and not isinstance(rounds, bool) and rounds >= 0):
         return "validation.fix_rounds must be a whole number (0 turns the fix loop off)."
+    return _operator_forbidden_problem(config.get("operator_forbidden"))
+
+
+def _operator_forbidden_problem(patterns) -> str | None:
+    if patterns is None:
+        return None
+    if not (isinstance(patterns, list) and all(isinstance(p, str) for p in patterns)):
+        return "validation.operator_forbidden must be a list of regular expressions."
+    for pattern in patterns:
+        try:
+            re.compile(pattern)
+        except re.error as e:
+            return f"validation.operator_forbidden: {pattern!r} is not a valid pattern ({e})."
     return None
 
 
@@ -401,17 +428,43 @@ def _system_prompt_file(run_dir: Path, name: str, instructions: str) -> dict:
     return {"type": "file", "path": str(path.resolve())}
 
 
-async def run_description_agent(instructions: str, run_dir: Path) -> None:
-    options = ClaudeAgentOptions(
-        system_prompt=_system_prompt_file(run_dir, "pr-description-prompt.md", instructions),
-        tools=["Write"],
-        allowed_tools=["Write"],
+async def _run_agent(
+    prompt_file: Path,
+    instructions: str,
+    task: str,
+    *,
+    tools: list[str],
+    max_turns: int,
+    hooks: dict,
+    servers: dict | None = None,
+    **options,
+) -> None:
+    """Run one of this stage's agents: its prompt in prompt_file, only the
+    given tools (plus every tool of its MCP servers), and no project settings."""
+    servers = servers or {}
+    agent_options = ClaudeAgentOptions(
+        system_prompt=_system_prompt_file(prompt_file.parent, prompt_file.name, instructions),
+        tools=tools,
+        allowed_tools=[*tools, *(f"mcp__{name}" for name in servers)],
+        mcp_servers=servers,
         setting_sources=[],
         model=ollama.load_claude_generation_model("validate"),
+        max_turns=max_turns,
+        hooks=hooks,
+        **options,
+    )
+    await stream_query(query(prompt=task, options=agent_options))
+
+
+async def run_description_agent(instructions: str, run_dir: Path) -> None:
+    await _run_agent(
+        run_dir / "pr-description-prompt.md",
+        instructions,
+        "Write the PR description.",
+        tools=["Write"],
         max_turns=DESCRIPTION_MAX_TURNS,
         hooks={"PreToolUse": [HookMatcher(matcher="Write", hooks=[_run_dir_scope_hook(run_dir)])]},
     )
-    await stream_query(query(prompt="Write the PR description.", options=options))
 
 
 async def pr_body(feature: str, spec_dir: Path, spec: str, run_dir: Path) -> str:
@@ -446,6 +499,8 @@ async def pr_body(feature: str, spec_dir: Path, spec: str, run_dir: Path) -> str
         f"Feature `{feature}` — see `specs/{feature}/spec.md`. (The description could not "
         "be generated; the next ch-6-validate-auto run retries.)"
     )
+    if decisions := decisions_to_confirm(spec_dir):
+        description += f"\n\n{decisions}"
     return (
         f"{description}\n\n---\n"
         "_Draft opened by ch-6-validate-auto for a preview deploy; the validation report for "
@@ -474,14 +529,7 @@ def run_hook(
 ) -> subprocess.CompletedProcess:
     log(f"Running {key}: {config[key]}")
     try:
-        return subprocess.run(  # noqa: S602 — a project-authored shell command from pipeline.json
-            config[key],
-            shell=True,
-            env=env,
-            stdout=subprocess.PIPE if capture else None,
-            text=True,
-            timeout=timeout_s,
-        )
+        return run_shell(config[key], env=env, timeout=timeout_s, capture=capture)
     except subprocess.TimeoutExpired:
         _fail(f"{key} did not finish within {timeout_s / 60:g} minutes.")
 
@@ -508,9 +556,7 @@ def environment_lock(config: dict, env: dict) -> Iterator[None]:
 
 def _release_environment(config: dict, env: dict) -> bool:
     try:
-        code = subprocess.run(  # noqa: S602 — a project-authored shell command from pipeline.json
-            config["unlock_command"], shell=True, env=env, timeout=UNLOCK_TIMEOUT_S
-        ).returncode
+        code = run_shell(config["unlock_command"], env=env, timeout=UNLOCK_TIMEOUT_S).returncode
     except subprocess.TimeoutExpired:
         code = None
     if code != 0:
@@ -587,7 +633,9 @@ def _text_result(text: str, is_error: bool = False) -> dict:
     return {"content": [{"type": "text", "text": text}], "is_error": is_error}
 
 
-def session_server(config: dict, env: dict, base_url: str, run_dir: Path) -> dict | None:
+def session_server(
+    config: dict, env: dict, base_url: str, run_dir: Path, current: dict | None = None
+) -> dict | None:
     """The session tools, or None when the run needs neither: sign_in_again for
     a disposable_account run, where a scenario that signs out leaves the rest
     with no session (077's sign-out scenarios were BLOCKED by the never-log-out
@@ -596,7 +644,7 @@ def session_server(config: dict, env: dict, base_url: str, run_dir: Path) -> dic
     (40-58 s per switch) and lost the Owner's session doing it."""
     storage_state = (run_dir / STORAGE_STATE_FILENAME).resolve()
     names = members(run_dir)
-    current = {"member": PRIMARY_MEMBER}
+    current = current if current is not None else {"member": PRIMARY_MEMBER}
     tools = []
 
     if config.get("disposable_account"):
@@ -665,7 +713,7 @@ def _session_save_refusal(
     return None
 
 
-def _session_save_gate(run_dir: Path):
+def _session_save_gate(run_dir: Path, state: dict | None = None):
     """Refuse browser_close and switch_member until the session is saved back to
     the file the next launch starts from. An app that rotates its session
     cookie or refresh token on use invalidates the starting copy on the first
@@ -674,9 +722,11 @@ def _session_save_gate(run_dir: Path):
     switch: 094's agent saved, kept browsing, closed, and the next launch
     presented a refresh token rotated out after the save. After sign_in_again
     or switch_member replaces that file, the browser must close without saving
-    over it."""
+    over it. `state["unsaved"]` says whether the browser has acted since the
+    last save, close or replacement."""
     storage_state = (run_dir / STORAGE_STATE_FILENAME).resolve()
-    state = {"saved": False, "replaced": False}
+    state = state if state is not None else {}
+    state.update(saved=False, replaced=False, unsaved=False)
     save_first = (
         f"Save the session first: `browser_storage_state` with filename "
         f"`{STORAGE_STATE_FILENAME}`, as the last browser action before this one. The app may "
@@ -684,33 +734,44 @@ def _session_save_gate(run_dir: Path):
         "that file."
     )
 
-    def deny(reason: str) -> dict:
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": reason,
-            }
-        }
-
     async def hook(input_data: dict, tool_use_id, context) -> dict:
         tool_name = input_data.get("tool_name") or ""
         filename = (input_data.get("tool_input") or {}).get("filename") or ""
         to_launch_file = (run_dir.resolve() / filename).resolve() == storage_state
         reason = _session_save_refusal(state, tool_name, to_launch_file, save_first)
         if reason:
-            return deny(reason)
+            return docker_guard.deny(reason)
         if tool_name in (SIGN_IN_TOOL, SWITCH_MEMBER_TOOL):
-            state.update(saved=True, replaced=True)
+            state.update(saved=True, replaced=True, unsaved=False)
         elif tool_name == SAVE_SESSION_TOOL:
-            state["saved"] = True
+            state.update(saved=True, unsaved=False)
         elif tool_name == CLOSE_BROWSER_TOOL:
-            state.update(saved=False, replaced=False)
+            state.update(saved=False, replaced=False, unsaved=False)
         # Once the launch file is replaced a save is refused, so clearing `saved`
         # would leave the browser unable to close.
         elif tool_name.startswith(BROWSER_TOOL_PREFIX) and not state["replaced"]:
-            state["saved"] = False
+            state.update(saved=False, unsaved=True)
         return {}
+
+    return hook
+
+
+def _unsaved_session_stop_hook(state: dict):
+    """Refuse the agent's final answer once while the browser has acted since its
+    last save: the save gate only sees browser_close, and 094's and 100's
+    sessions ended without one, so the next session launched from a superseded
+    refresh cookie and was refused."""
+
+    async def hook(input_data: dict, tool_use_id, context) -> dict:
+        if not state.get("unsaved") or input_data.get("stop_hook_active"):
+            return {}
+        return {
+            "decision": "block",
+            "reason": f"Before you finish: save the session with `browser_storage_state` "
+            f"(filename `{STORAGE_STATE_FILENAME}`), then `browser_close`. The app may have "
+            "renewed its session since your last save, and the next session starts from "
+            "that file.",
+        }
 
     return hook
 
@@ -874,13 +935,7 @@ def _run_dir_scope_hook(run_dir: Path, hidden: Path | None = None):
         path = Path((input_data.get("tool_input") or {}).get("file_path", "")).resolve()
         if path.is_relative_to(root) and not (hidden and path.is_relative_to(hidden)):
             return {}
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": f"This agent may only read or write under {root}.",
-            }
-        }
+        return docker_guard.deny(f"This agent may only read or write under {root}.")
 
     return hook
 
@@ -1018,7 +1073,13 @@ Verdicts:
 - FAIL: you observed behaviour that contradicts the expected outcome.
 - BLOCKED: you could not exercise it (missing data, an error page unrelated to the scenario,
   behaviour that isn't observable in a browser, a step that needs access you don't have).
-  Give the reason.
+  Give the reason. Add "manual": true only when no browser session could ever check it,
+  however the preview were set up: it needs a native device or app, a real mailbox, a real
+  Apple/Google/email first sign-in, or a physical action. It then goes on a list for a
+  person to check instead of failing the run, so also give "check": the exact steps (which
+  device, app or site, which account, what to tap) and what they should see. Never stop to
+  ask the person anything: what only they can do goes in these checks. Missing data, a step
+  that needs operator or staff access, and errors on the page are never manual.
 - NOT_APPLICABLE: QS-* scenarios only, for quickstart sections that only make sense in a
   local checkout (installing dependencies, running migrations, starting a dev server). Give
   the reason. Never use it for a section a user could follow on the deployed app.
@@ -1029,7 +1090,8 @@ Verdicts:
  "scenarios": [{{"id": "<id>", "verdict": "PASS|FAIL|BLOCKED|NOT_APPLICABLE",
   "recording": "<file name of the video this scenario is a chapter of>",
   "steps": ["<what you did>", ...], "observed": "<what you saw>",
-  "reason": "<required for BLOCKED/NOT_APPLICABLE>",
+  "reason": "<required for BLOCKED/NOT_APPLICABLE>", "manual": true (only as above),
+  "check": {{"steps": ["<step>", ...], "expected": "<what they should see>"}} (manual only),
   "evidence": ["<absolute path of each screenshot or action transcript>", ...]}}]}}
 Leave "setup" empty if you created no data.
 
@@ -1049,17 +1111,22 @@ Leave "setup" empty if you created no data.
 
 
 async def run_validation_agent(
-    instructions: str, task: str, config: dict, servers: dict, run_dir: Path
+    instructions: str,
+    task: str,
+    config: dict,
+    servers: dict,
+    run_dir: Path,
+    session_state: dict | None = None,
 ) -> None:
-    options = ClaudeAgentOptions(
-        system_prompt=_system_prompt_file(run_dir, "agent-prompt.md", instructions),
+    session_state = session_state if session_state is not None else {}
+    await _run_agent(
+        run_dir / "agent-prompt.md",
+        instructions,
+        task,
         tools=["Read", "Write"],
-        allowed_tools=["Read", "Write", *(f"mcp__{name}" for name in servers)],
+        servers=servers,
         # Runs Node code in the MCP server process, outside every other limit here.
         disallowed_tools=[RUN_CODE_TOOL],
-        mcp_servers=servers,
-        setting_sources=[],
-        model=ollama.load_claude_generation_model("validate"),
         max_turns=config.get("max_turns", DEFAULT_MAX_TURNS),
         # The spec and quickstart are already in the prompt, so the agent never needs the repo;
         # keeping it out stops a hostile preview page steering it into reading local secrets.
@@ -1073,12 +1140,12 @@ async def run_validation_agent(
                     matcher="|".join(
                         (f"{BROWSER_TOOL_PREFIX}.*", SIGN_IN_TOOL, SWITCH_MEMBER_TOOL)
                     ),
-                    hooks=[_session_save_gate(run_dir)],
+                    hooks=[_session_save_gate(run_dir, session_state)],
                 ),
-            ]
+            ],
+            "Stop": [HookMatcher(hooks=[_unsaved_session_stop_hook(session_state)])],
         },
     )
-    await stream_query(query(prompt=task, options=options))
 
 
 def escalate(spec_dir: Path, feature: str, sha: str, title: str, body: str) -> NoReturn:
@@ -1092,7 +1159,8 @@ def escalate(spec_dir: Path, feature: str, sha: str, title: str, body: str) -> N
         "`python .claude/agents/ch_6_validate_auto.py`. A new commit re-validates only the "
         "scenarios this one didn't pass, unless spec.md or quickstart.md changed; add "
         "`--full` to validate them all. If the verdict itself is wrong, delete "
-        f"`specs/{feature}/validation/{sha[:12]}/` and re-run to validate this commit again.\n",
+        f"`specs/{feature}/validation/{sha[:12]}/` and re-run to validate this commit again.\n\n"
+        f"{fix_up_guidance(spec_dir)}\n",
     )
     log(f"Human review required → {path}")
     sys.exit(1)
@@ -1169,10 +1237,11 @@ def group_problems(
 
 
 def carried_entries(spec_dir: Path, sha: str, scenarios: list[vr.Scenario]) -> list[dict]:
-    """The PASS and NOT_APPLICABLE verdicts of the closest earlier commit of
-    this branch that has a report, unless spec.md or quickstart.md changed
-    since: a fix commit re-validates only what didn't pass, instead of all of
-    078's 49 scenarios. covered_by entries are left to be judged again."""
+    """The PASS and NOT_APPLICABLE verdicts and manual checks of the closest
+    earlier commit of this branch that has a report, unless spec.md or
+    quickstart.md changed since: a fix commit re-validates only what didn't
+    pass, instead of all of 078's 49 scenarios. covered_by entries are left to
+    be judged again."""
     ids = {s.id for s in scenarios}
     for previous in _git("rev-list", "--max-count=100", "--skip=1", sha).splitlines():
         report, _ = vr.load_report(spec_dir / "validation" / previous[:12] / "report.json")
@@ -1187,7 +1256,7 @@ def carried_entries(spec_dir: Path, sha: str, scenarios: list[vr.Scenario]) -> l
             for e in report["scenarios"]
             if isinstance(e, dict)
             and e.get("id") in ids
-            and e.get("verdict") in (vr.PASS, vr.NOT_APPLICABLE)
+            and (e.get("verdict") in (vr.PASS, vr.NOT_APPLICABLE) or vr.is_manual(e))
             and not e.get(vr.COVERED_BY)
         ]
         log(f"Carrying {len(carried)} verdict(s) forward from {previous[:12]}.")
@@ -1224,7 +1293,8 @@ async def produce_report(
     seeded = seed(config, env, base_url)
     command_env = {**env, "VALIDATION_BASE_URL": base_url}
     servers = {"playwright": mcp_server(config, base_url, storage_state, run_dir)}
-    if session := session_server(config, env, base_url, run_dir):
+    current = {"member": PRIMARY_MEMBER}
+    if session := session_server(config, env, base_url, run_dir, current):
         servers["session"] = session
     if actions := config.get("action_commands"):
         servers["actions"] = command_server("action_commands", actions, command_env, run_dir)
@@ -1245,15 +1315,25 @@ async def produce_report(
             actions,
         )
 
+    async def restart_session() -> None:
+        nonlocal seeded
+        log(
+            "The browser agent ended without saving its session, so the next launch could "
+            "present a superseded credential: signing in and seeding again."
+        )
+        login(config, env, base_url, run_dir)
+        seeded = seed(config, env, base_url)
+        current["member"] = PRIMARY_MEMBER
+
     pending = [s for s in scenarios if group_problems(report, [s], run_dir)]
     for group in scenario_groups(pending):
         report = await validate_group(
             report, group, instructions(group), config, servers, spec_dir, feature, sha,
-            base_url, run_dir,
+            base_url, run_dir, restart_session,
         )  # fmt: skip
-    if operator_pending(config, report):
+    if operator_pending(report):
         report = await run_operator_phase(
-            config, command_env, spec, seeded, scenarios, run_dir, report
+            config, command_env, spec, seeded, scenarios, run_dir, report, spec_dir, feature, sha
         )
     return report
 
@@ -1269,6 +1349,7 @@ async def validate_group(
     sha: str,
     base_url: str,
     run_dir: Path,
+    restart_session=None,
 ) -> dict:
     report_path = run_dir / "report.json"
     ids = ", ".join(s.id for s in group)
@@ -1277,7 +1358,7 @@ async def validate_group(
     start = report
     for attempt in (1, 2):
         pipeline_status.step("validating" if attempt == 1 else "completing report")
-        await _run_until_out_of_turns(instructions, task, config, servers, run_dir)
+        await _run_until_out_of_turns(instructions, task, config, servers, run_dir, restart_session)
         report, new_setup = merge_group(start, vr.load_report(report_path)[0], group)
         write_file(report_path, json.dumps(report, indent=2) + "\n")
         _escalate_setup_problem(spec_dir, feature, sha, base_url, report)
@@ -1305,18 +1386,31 @@ def agent_max_turns(config: dict, scenarios: list[vr.Scenario]) -> int:
 
 
 async def _run_until_out_of_turns(
-    instructions: str, task: str, config: dict, servers: dict, run_dir: Path
+    instructions: str,
+    task: str,
+    config: dict,
+    servers: dict,
+    run_dir: Path,
+    restart_session=None,
 ) -> None:
     """Run the validation agent; running out of turns ends the run, not the
-    stage, so the verdicts it saved are kept and the next pass finishes the rest."""
+    stage, so the verdicts it saved are kept and the next pass finishes the rest.
+    A session that still ended with unsaved browsing (out of turns, or past the
+    stop check) is restarted, rather than leaving the next launch a session the
+    app may have rotated out."""
+    session_state: dict = {}
     try:
-        await run_validation_agent(instructions, task, config, servers, run_dir)
+        await run_validation_agent(
+            instructions, task, config, servers, run_dir, session_state=session_state
+        )
     except ResultError as e:
         if "maximum number of turns" not in str(e):
             raise
         log(
             f"The validation agent used all {config['max_turns']} turns; keeping its report so far."
         )
+    if session_state.get("unsaved") and restart_session:
+        await restart_session()
 
 
 def _escalate_setup_problem(
@@ -1336,12 +1430,8 @@ def _escalate_setup_problem(
     )
 
 
-def operator_pending(config: dict, report: dict) -> bool:
-    return bool(
-        config.get("probe_commands")
-        and report.get("operator_phase") != "done"
-        and vr.blocked(report)
-    )
+def operator_pending(report: dict) -> bool:
+    return report.get("operator_phase") != "done" and bool(vr.blocked(report))
 
 
 def _next_transcript(run_dir: Path, prefix: str) -> Path:
@@ -1415,7 +1505,12 @@ def operator_instructions(
     commands: dict, blocked_entries: list[dict], spec: str, seeded: str, run_dir: Path, notes: str
 ) -> str:
     run_path = run_dir.resolve()
-    probes = _command_list(commands)
+    probes = (
+        f"--- PROJECT PROBE COMMANDS (the `run_probe` tool; use them where they fit) ---\n"
+        f"{_command_list(commands)}\n\n"
+        if commands
+        else ""
+    )
     entries = json.dumps(blocked_entries, indent=2)
     project_notes = f"--- PROJECT NOTES ---\n{notes.strip()}\n\n" if notes.strip() else ""
     seeded_data = (
@@ -1423,35 +1518,191 @@ def operator_instructions(
     )
     return f"""You are the Operator Agent for a spec-kit project. A browser agent has validated a
 feature on a deployed preview, and the scenarios below came back BLOCKED: their outcome isn't
-visible in a browser (a database row, a log line, a queue, an alarm). You check them the way an
-operator would, with the project's probe commands. You have no browser and no shell: your only
-way to look at the system is the `run_probe` tool.
+visible in a browser. You settle them the way an operator with a shell on this project would:
+read logs, metrics and alarms; query the database or a queue; invoke a scheduled job or worker
+instead of waiting for it; send a synthetic input; read CI runs or the repository for
+build-time criteria. You have a shell (Bash) with the project's development credentials, and
+can read the repository.
 
---- PROBE COMMANDS ---
-{probes}
-
---- SPEC ---
+{probes}--- SPEC ---
 {spec}
 
 {seeded_data}--- BLOCKED SCENARIOS (their entries in {run_path}/report.json) ---
 {entries}
 
 For each blocked scenario:
-- If probes can show its expected outcome, run them and decide. PASS only when the probe output
+- If you can observe its expected outcome, do it and decide. PASS only when command output
   itself shows every expected outcome; FAIL when it contradicts one. Rewrite the entry with
-  "verdict", "method": "probe", "steps" (the probes you ran and why), "observed" (what their
-  output showed), and "evidence" (the transcript path `run_probe` returned for each probe).
-- Otherwise leave it BLOCKED, updating "reason" if you learned more.
+  "verdict", "method": "probe", "steps" (the commands you ran and why), "observed" (what their
+  output showed), and "evidence": the transcript paths the harness reports after each command
+  ("Transcript: <path>"). Cite only those paths.
+- If only the user can check it (a physical device or native app, a real mailbox, a real
+  Apple/Google/email first sign-in, a physical action), keep it BLOCKED with "manual": true and
+  "check": {{"steps": ["<exact step: which device, app or site, which account, what to do>",
+  ...], "expected": "<what the user should see>"}}. Never stop to ask: everything for the user
+  goes in these checks, which they do at the end.
+- Otherwise leave it BLOCKED, updating "reason" with what you tried and what stopped you.
 Edit only these entries in report.json; leave every other entry, and "setup", unchanged.
 
 {project_notes}Rules:
-- Probes are for looking. Never use one to create, change or delete data unless its description
-  says that is what it does, and then only for the test account and data this run created.
-- Never report PASS for something the probe output doesn't show. An honest BLOCKED is useful;
-  a wrong PASS hides a bug from the human reviewer.
-- You do not fix anything. You only read and write files under {run_path}.
+- Development and preview environments only, never production. Act only on the test account
+  and the data this run created; read anything else, change nothing else.
+- Change no code and no repository state: no git commits, branch changes or file edits outside
+  {run_path}, no deploys, no infrastructure changes. A hook refuses such commands.
+- Inject a fault or send a synthetic input only in the documented way and scoped to this run's
+  data, and undo anything you change.
+- Never report PASS for something the output doesn't show. An honest BLOCKED is useful; a
+  wrong PASS hides a bug from the human reviewer.
 {HUMAN_REVIEW_ATTESTATION_GUARDRAIL}
 """
+
+
+_GIT_WRITE_SUBCOMMANDS = frozenset(
+    [
+        "commit",
+        "push",
+        "reset",
+        "checkout",
+        "switch",
+        "restore",
+        "rebase",
+        "merge",
+        "stash",
+        "clean",
+        "tag",
+        "cherry-pick",
+        "revert",
+        "am",
+        "apply",
+        "add",
+        "rm",
+        "mv",
+        "worktree",
+        "update-ref",
+        "filter-branch",
+        "config",
+    ]
+)
+_GIT_OPTIONS_WITH_VALUE = frozenset(("-C", "-c"))
+
+
+def _changes_git(command: str) -> bool:
+    """Whether any git invocation in command runs a subcommand that changes the
+    repository. Options before the subcommand are skipped token by token: a
+    regex for them backtracked exponentially on a long run (CodeQL py/redos)."""
+    for match in re.finditer(r"\bgit\s+", command):
+        tokens = command[match.end() :].split()
+        i = 0
+        while i < len(tokens) and tokens[i].startswith("-"):
+            i += 2 if tokens[i] in _GIT_OPTIONS_WITH_VALUE else 1
+        if i == len(tokens):
+            continue
+        subcommand = re.match(r"[\w-]*", tokens[i])[0]
+        deletes_branch = (
+            subcommand == "branch"
+            and i + 1 < len(tokens)
+            and re.match(r"-[dDmMf]\b", tokens[i + 1]) is not None
+        )
+        if subcommand in _GIT_WRITE_SUBCOMMANDS or deletes_branch:
+            return True
+    return False
+
+
+_GH_WRITE_RE = re.compile(r"\bgh\s+(?:pr|release|repo|workflow|issue|secret|variable|label)\b")
+_INFRA_WRITE_RE = re.compile(
+    r"\b(?:cdk|terraform|pulumi)\b[^|;&]*\b(?:deploy|destroy|apply|up)\b"
+    r"|\bcloudformation\s+(?:deploy|delete-stack|update-stack|create-stack)\b"
+)
+
+
+def operator_refusal(config: dict, command: str) -> str | None:
+    """Why the operator agent may not run command, or None. It gets a shell
+    with the project's credentials, so what it must never do is enforced here,
+    not only asked in its prompt."""
+    if _changes_git(command) or _GH_WRITE_RE.search(command):
+        return "The operator phase may not change the repository or GitHub."
+    if _INFRA_WRITE_RE.search(command):
+        return "The operator phase may not deploy or change infrastructure."
+    for key in ("deploy_command", "lock_command", "unlock_command"):
+        project_command = str(config.get(key) or "").strip()
+        if project_command and re.search(
+            rf"(?<![\w-]){re.escape(project_command)}(?![\w-])", command
+        ):
+            return f"The operator phase may not run the project's {key}."
+    if reason := docker_guard.check(command):
+        return reason
+    for pattern in config.get("operator_forbidden") or []:
+        if re.search(pattern, command):
+            return f"This project forbids commands matching {pattern!r} (validation.operator_forbidden)."
+    return None
+
+
+def _operator_bash_guard(config: dict):
+    async def hook(input_data: dict, tool_use_id, context) -> dict:
+        command = (input_data.get("tool_input") or {}).get("command") or ""
+        if (reason := operator_refusal(config, command)) is None:
+            return {}
+        log(f"Refused operator command: {command[:120]}")
+        return docker_guard.deny(reason)
+
+    return hook
+
+
+def _operator_transcript_hook(run_dir: Path):
+    """Save every shell command the operator agent runs, with its output, as a
+    probe transcript, and tell the agent its path: its evidence is what the
+    harness recorded, not its own account."""
+
+    async def hook(input_data: dict, tool_use_id, context) -> dict:
+        command = (input_data.get("tool_input") or {}).get("command") or ""
+        response = input_data.get("tool_response")
+        if isinstance(response, dict):
+            output = f"{response.get('stdout') or ''}{response.get('stderr') or ''}"
+        else:
+            output = str(response or "")
+        transcript = _next_transcript(run_dir, "probe")
+        write_file(transcript, f"$ {command}\n{output}")
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": f"Transcript: {transcript}",
+            }
+        }
+
+    return hook
+
+
+async def run_operator_agent(
+    instructions: str,
+    task: str,
+    config: dict,
+    servers: dict,
+    run_dir: Path,
+    env: dict | None = None,
+) -> None:
+    await _run_agent(
+        run_dir / "operator-prompt.md",
+        instructions,
+        task,
+        tools=["Read", "Write", "Bash", "Glob", "Grep"],
+        servers=servers,
+        max_turns=config["max_turns"],
+        # The project's commands get these (base URL, storage state, feature); so do its shell's.
+        env={k: v for k, v in (env or {}).items() if k.startswith("VALIDATION_")},
+        hooks={
+            "PreToolUse": [
+                HookMatcher(matcher="Write", hooks=[_run_dir_scope_hook(run_dir)]),
+                HookMatcher(matcher="Bash", hooks=[_operator_bash_guard(config)]),
+            ],
+            "PostToolUse": [
+                HookMatcher(matcher="Bash", hooks=[_operator_transcript_hook(run_dir)])
+            ],
+        },
+    )
+
+
+def _repository_state() -> tuple[str, str]:
+    return _git("rev-parse", "HEAD"), _git("status", "--porcelain")
 
 
 async def run_operator_phase(
@@ -1462,43 +1713,71 @@ async def run_operator_phase(
     scenarios: list[vr.Scenario],
     run_dir: Path,
     report: dict,
+    spec_dir: Path,
+    feature: str,
+    sha: str,
 ) -> dict:
-    """Let the operator agent settle BLOCKED scenarios with the project's probe
-    commands. Only its PASS/FAIL/BLOCKED rewrites of BLOCKED entries that pass
-    the report checks are kept; everything else stays as the browser agent left it."""
-    pipeline_status.step("probing")
-    targets = vr.blocked(report)
-    log(f"Operator phase: {len(targets)} blocked scenario(s) to check with probes.")
-    commands = config["probe_commands"]
-    options = ClaudeAgentOptions(
-        system_prompt=_system_prompt_file(
-            run_dir,
-            "operator-prompt.md",
-            operator_instructions(
-                commands, targets, spec, seeded, run_dir, config.get("agent_notes", "")
-            ),
-        ),
-        tools=["Read", "Write"],
-        allowed_tools=["Read", "Write", PROBE_TOOL],
-        mcp_servers={"probes": command_server("probe_commands", commands, env, run_dir)},
-        setting_sources=[],
-        model=ollama.load_claude_generation_model("validate"),
-        max_turns=config.get("probe_max_turns", DEFAULT_PROBE_MAX_TURNS),
-        hooks={
-            "PreToolUse": [HookMatcher(matcher="Read|Write", hooks=[_run_dir_scope_hook(run_dir)])]
-        },
+    """Have the operator agent, with a guarded shell, settle what the browser
+    left BLOCKED, one fresh agent per scenario group. Only its rewrites of
+    BLOCKED entries that pass the report checks are kept; everything else stays
+    as the browser agent left it. 103 and 104 ended 25 of 27 and 32 of 34
+    BLOCKED "needs operator access" when this phase could only run fixed probes."""
+    pipeline_status.step("operator checks")
+    targets = {e["id"] for e in vr.blocked(report)}
+    log(f"Operator phase: {len(targets)} blocked scenario(s) to check.")
+    commands = config.get("probe_commands") or {}
+    servers = (
+        {"probes": command_server("probe_commands", commands, env, run_dir)} if commands else {}
     )
-    await stream_query(query(prompt="Check the blocked scenarios with probes.", options=options))
-    rewritten, _ = vr.load_report(run_dir / "report.json")
-    report = merge_operator_verdicts(report, rewritten, scenarios, run_dir)
+    before = _repository_state()
+    pending = [s for s in scenarios if s.id in targets]
+    for group in scenario_groups(pending):
+        ids = {s.id for s in group}
+        entries = [e for e in report["scenarios"] if e.get("id") in ids]
+        instructions = operator_instructions(
+            commands, entries, spec, seeded, run_dir, config.get("agent_notes", "")
+        )
+        group_config = {
+            **config,
+            "max_turns": config.get("probe_max_turns") or agent_max_turns(config, group),
+        }
+        task = f"Settle {', '.join(sorted(ids))} with operator checks."
+        try:
+            await run_operator_agent(instructions, task, group_config, servers, run_dir, env=env)
+        except ResultError as e:
+            if "maximum number of turns" not in str(e):
+                raise
+            log("The operator agent ran out of turns; keeping what it settled.")
+        if (after := _repository_state()) != before:
+            escalate(
+                spec_dir,
+                feature,
+                sha,
+                "Operator Phase Changed the Repository",
+                "The operator agent may only look and act on the preview's data, but the "
+                f"repository changed during its checks of {', '.join(sorted(ids))}. Nothing was "
+                f"reverted.\n\nHEAD before: {before[0]}\nHEAD after: {after[0]}\n\n"
+                f"git status before:\n```\n{before[1]}\n```\n"
+                f"git status after:\n```\n{after[1]}\n```",
+            )
+        rewritten, _ = vr.load_report(run_dir / "report.json")
+        report = merge_operator_verdicts(report, rewritten, scenarios, run_dir, ids)
+        write_file(run_dir / "report.json", json.dumps(report, indent=2) + "\n")
+    report = {**report, "operator_phase": "done"}
     write_file(run_dir / "report.json", json.dumps(report, indent=2) + "\n")
     return report
 
 
 def merge_operator_verdicts(
-    before: dict, after: dict | None, scenarios: list[vr.Scenario], run_dir: Path
+    before: dict,
+    after: dict | None,
+    scenarios: list[vr.Scenario],
+    run_dir: Path,
+    ids: set[str] | None = None,
 ) -> dict:
-    by_id = {s.id: s for s in scenarios}
+    """before with the operator agent's valid rewrites of its BLOCKED entries,
+    limited to ids (one scenario group) when given."""
+    by_id = {s.id: s for s in scenarios if ids is None or s.id in ids}
     rewritten = {
         e.get("id"): e
         for e in (after or {}).get("scenarios", [])
@@ -1509,6 +1788,7 @@ def merge_operator_verdicts(
         candidate = rewritten.get(entry["id"])
         if (
             entry["verdict"] == vr.BLOCKED
+            and not vr.is_manual(entry)
             and candidate is not None
             and candidate.get("verdict") in (vr.PASS, vr.FAIL, vr.BLOCKED)
             and (candidate["verdict"] == vr.BLOCKED or candidate.get("method") == vr.PROBE_METHOD)
@@ -1518,8 +1798,8 @@ def merge_operator_verdicts(
             merged.append(candidate)
         else:
             merged.append(entry)
-    log(f"Operator phase settled {settled} of {len(vr.blocked(before))} blocked scenario(s).")
-    return {**before, "scenarios": merged, "operator_phase": "done"}
+    log(f"Operator checks settled {settled} of {len(by_id)} scenario(s).")
+    return {**before, "scenarios": merged}
 
 
 def _path_scope_hook(write_root: Path, read_roots: tuple[Path, ...]):
@@ -1538,13 +1818,7 @@ def _path_scope_hook(write_root: Path, read_roots: tuple[Path, ...]):
         if path and not escapes and any(Path(path).resolve().is_relative_to(r) for r in roots):
             return {}
         allowed = ", ".join(str(r) for r in roots)
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": f"This agent may only use paths under {allowed}.",
-            }
-        }
+        return docker_guard.deny(f"This agent may only use paths under {allowed}.")
 
     return hook
 
@@ -1589,12 +1863,11 @@ under specs/) to follow the project's format exactly. Then write this feature's 
 
 async def run_fixtures_agent(instructions: str, config: dict, fixtures_dir: Path) -> None:
     work_dir = fixtures_dir.parent / "validation" / "fixtures-draft"
-    options = ClaudeAgentOptions(
-        system_prompt=_system_prompt_file(work_dir, "fixtures-prompt.md", instructions),
+    await _run_agent(
+        work_dir / "fixtures-prompt.md",
+        instructions,
+        "Draft this feature's validation fixtures.",
         tools=["Read", "Glob", "Write"],
-        allowed_tools=["Read", "Glob", "Write"],
-        setting_sources=[],
-        model=ollama.load_claude_generation_model("validate"),
         max_turns=config.get("fixtures_max_turns", DEFAULT_FIXTURES_MAX_TURNS),
         hooks={
             "PreToolUse": [
@@ -1607,7 +1880,6 @@ async def run_fixtures_agent(instructions: str, config: dict, fixtures_dir: Path
             ]
         },
     )
-    await stream_query(query(prompt="Draft this feature's validation fixtures.", options=options))
 
 
 async def prepare_fixtures(config: dict, spec_dir: Path, feature: str) -> None:
@@ -1780,7 +2052,7 @@ human decides those.
 {json.dumps(failures, indent=2)}
 
 --- CONSTITUTION ---
-{ollama.agent_constitution("implement")}
+{ollama.agent_constitution("implement", Path("specs") / feature)}
 
 --- SPEC ---
 {spec}
@@ -1858,7 +2130,7 @@ async def validate_head(config: dict, spec_dir: Path, feature: str, branch: str,
     log(f"{len(scenarios)} scenario(s) to validate: {', '.join(s.id for s in scenarios)}")
 
     pr = await open_pr(spec, feature, branch, spec_dir, run_dir)
-    if (report := finished_report(run_dir, scenarios)) and not operator_pending(config, report):
+    if (report := finished_report(run_dir, scenarios)) and not operator_pending(report):
         base_url = (run_dir / "base-url").read_text(encoding="utf-8").strip()
     else:
         carried = [] if full else carried_entries(spec_dir, sha, scenarios)
@@ -1883,13 +2155,17 @@ async def validate_head(config: dict, spec_dir: Path, feature: str, branch: str,
         _fail(str(e))
     log("Report posted to the PR." if posted else "Report already on the PR.")
     post_usage_report(pr["number"], feature)
+    manual = vr.manual_checks(report)
+    if manual:
+        log("Manual checks for you:\n" + "\n".join(vr.manual_check_lines(report, scenarios)))
 
     if vr.needs_attention(report):
         return Failed(sha, pr, report, run_dir, base_url)
     write_complete_marker(spec_dir, sha)
     log(
-        f"All scenarios validated. Review the recordings in {run_dir}/, then mark "
-        f"{pr['url']} ready for review."
+        "All scenarios validated"
+        + (f", except the {len(manual)} manual check(s) above" if manual else "")
+        + f". Review the recordings in {run_dir}/, then mark {pr['url']} ready for review."
     )
     return None
 

@@ -57,3 +57,10 @@ incomplete step using result files as idempotency markers.
 - Does not implement any feature logic — that is done by `/speckit-implement` or `/ch-4-implement-auto`
 - Does not push to remote or open a pull request
 - Does not run the implement phase — run `/ch-4-implement-auto` after reviewing the test files
+
+## When it stops
+
+When the script exits non-zero (a WAITING stop or an escalation), it prints what to fix.
+While fixing it up, follow the guidance it prints with that (also at the end of any
+escalation file): decide what is cheap to change yourself and record it, and ask only about
+what would mean redoing work.

@@ -21,6 +21,7 @@ import dataclasses
 from claude_agent_sdk import AgentDefinition, ClaudeAgentOptions, HookMatcher
 
 from agent_common.docker_guard import sdk_pre_tool_use_hook
+from agent_common.files import ASSUMPTIONS_FILENAME, CHEAP_TO_CHANGE, REDO_IF_CHANGED
 
 NO_RECURSION_NOTICE = (
     "\n\nDo NOT invoke any `ch-*-auto` skill, and do NOT run "
@@ -55,6 +56,15 @@ FOLLOWUP_HARNESS.md documented an in-budget (iteration 1/3) implement fix-agent
 writing ch-4-implement-critic-escalation-review.md with a fabricated human
 `Reviewed by:` line, modelled on a legitimately human-written one it had read."""
 
+
+ASSUME_CHEAP_CHOICES = (
+    f"- When a detail is undecided and cheap to change later ({CHEAP_TO_CHANGE}), pick the "
+    "sensible value and carry on: append one bullet to specs/<feature>/"
+    f"{ASSUMPTIONS_FILENAME}, `- <what> (<stage>): assumed <value>; alternative <other>; "
+    "change it in <file or setting>`, for a human to confirm at the end. Leave a decision "
+    "open, or stop, only when reversing it after the feature is built would mean redoing "
+    f"work: {REDO_IF_CHANGED}."
+)
 
 FIX_AGENT_GIT_AND_EXTERNAL_SYSTEM_GUARDRAILS = (
     "- No agent may rewrite git history or forge commit metadata — no `GIT_AUTHOR_DATE`/"

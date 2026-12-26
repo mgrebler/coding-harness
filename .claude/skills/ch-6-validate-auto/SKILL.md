@@ -58,13 +58,17 @@ the status line.
    is fit to validate on; if not, the stage escalates "Validation Environment Not Ready"
 7. Checks each group's verdicts deterministically (every scenario covered, recordings on disk),
    retrying that group's agent once if they are incomplete
-8. When `probe_commands` is set, has an operator agent settle BLOCKED scenarios with those
-   commands, keeping only verdicts backed by a probe transcript
+8. Has an operator agent, one per scenario group, settle what the browser left BLOCKED with a
+   guarded shell (logs, the database, queues, invoking a job, CI), keeping only verdicts backed
+   by a transcript of its commands. A hook refuses repository changes, deploys and
+   `operator_forbidden` commands; a repository change escalates
 9. Posts the report as a PR comment (once per commit)
 10. With `fix_rounds` set and the PR still a draft, has a fix agent diagnose each FAIL, reproduce
    it in a failing test and fix it, posts the diagnosis, and validates the new commit
-11. All PASS: writes `ch-6-validate-auto-complete` for this commit. Any FAIL/BLOCKED left: writes
-   `specs/$FEATURE/ch-6-validate-escalation.md` and exits non-zero
+11. Prints the manual checks, what only the user can do, as one numbered list of steps and
+   expected results. All PASS apart from those: writes `ch-6-validate-auto-complete` for this
+   commit. Any FAIL/BLOCKED left: writes `specs/$FEATURE/ch-6-validate-escalation.md` and exits
+   non-zero
 
 Everything the stage writes is gitignored and local: recordings and the report live in
 `specs/$FEATURE/validation/<sha12>/`. Re-running on an already-validated commit is a no-op; a new
@@ -78,3 +82,15 @@ commit carries forward the last validated commit's PASS verdicts and validates t
 - Does not merge, and commits only fixtures and, with `fix_rounds` set, fix-loop commits
 - Does not mark the PR ready for review — a human does that after watching the recordings
 - Does not upload recordings anywhere — the PR comment lists their local paths
+
+## When it stops
+
+When the script exits non-zero (a WAITING stop or an escalation), it prints what to fix.
+While fixing it up, follow the guidance it prints with that (also at the end of any
+escalation file): decide what is cheap to change yourself and record it, and ask only about
+what would mean redoing work.
+
+If the user asks you to validate what the stage left, do it the same way: check everything you
+can yourself (dev and preview only, the test account's data, no code or repository changes),
+and don't stop to ask on the way. Collect what only the user can do, each with exact steps and
+the expected result, and give it to them as one list at the end.

@@ -54,3 +54,10 @@ only processes remaining unchecked tasks.
 - Does not implement any feature logic directly — that is done by the implementation subagent
 - Does not implement critic or quality review logic — that lives in ch_4_implement_auto.py and its subagents
 - Does not push to remote or open a pull request
+
+## When it stops
+
+When the script exits non-zero (a WAITING stop or an escalation), it prints what to fix.
+While fixing it up, follow the guidance it prints with that (also at the end of any
+escalation file): decide what is cheap to change yourself and record it, and ask only about
+what would mean redoing work.

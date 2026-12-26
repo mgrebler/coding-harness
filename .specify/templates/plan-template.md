@@ -62,11 +62,25 @@
 ## Pending Human Approvals
 
 <!--
-  ACTION REQUIRED: List every constitution or architecture.md amendment this
-  plan proposes, one `- ` bullet each, or write `None.` Agents may not edit
-  .specify/memory/, so the automated pipeline stops before tasks while this
-  section lists anything. A human applies (or rejects) each amendment, then
-  replaces the list with `None.` and re-runs.
+  ACTION REQUIRED: Constitution amendments that add or replace technology (a §2
+  stack row, a new external service), change what a security, privacy, tenancy,
+  residency or cost rule allows, or make a large architectural change (a new
+  deployable, datastore or API style), one `- ` bullet each, or `None.` The
+  automated pipeline stops before tasks while this section lists anything. A
+  human applies (or rejects) each amendment, then replaces the list with
+  `None.` and re-runs.
+-->
+
+None.
+
+## Amendments to Apply
+
+<!--
+  architecture.md and decision-log updates that describe this plan, and
+  constitution wording changes that only record what the approved spec already
+  requires, one `- ` bullet each with the proposed text, or `None.` These don't
+  stop the pipeline: later stages treat them as in force, and a human applies
+  them to .specify/memory/ at the end (they are listed in the PR description).
 -->
 
 None.

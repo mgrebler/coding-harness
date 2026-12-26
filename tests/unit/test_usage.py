@@ -410,6 +410,25 @@ class TestCollect(_Case):
         [row] = self.collect()
         self.assertEqual((row["stage"], row["step"]), ("tasks", "escalated"))
 
+    def test_work_after_a_validate_escalation_is_after_the_pipeline(self):
+        # ch-6 finishes by escalating its report for review, so what follows on
+        # the branch (PR review, live checks, the next spec) isn't validation.
+        self.write_steps(
+            ("2026-11-20T10:00:00Z", "validate", "validating"),
+            ("2026-11-20T10:30:00Z", "validate", "escalated"),
+        )
+        self.write_subagent(
+            "s2",
+            "a",
+            None,
+            [_assistant("browser", "2026-11-20T10:10:00Z", session="s2", entrypoint="sdk-py")],
+        )
+        self.write_transcript("s1.jsonl", [_assistant("later", "2026-11-20T12:00:00Z")])
+        self.assertEqual(
+            sorted(r["stage"] for r in self.collect() if r["agent"] == "interactive"),
+            [usage.AFTER_PIPELINE],
+        )
+
     def test_messages_survive_transcript_cleanup(self):
         transcript = self.write_transcript("s1.jsonl", [_assistant("m1", "2026-11-20T10:00:00Z")])
         self.assertEqual(len(self.collect()), 1)

@@ -59,6 +59,7 @@ from agent_common.console import (
     setup_log_file,
     stream_subprocess,
 )
+from agent_common.files import decisions_to_confirm, fix_up_guidance
 from agent_common.git import get_feature_from_branch
 from agent_common.ollama import check_providers, is_stage_enabled
 from agent_common.resume_state import (
@@ -188,6 +189,7 @@ def _check_stage_result(rc: int, stage_num: int, stage_name: str, escalation: Pa
         for line in stage_failure_cause(stage_log) or ["(see the stage log above)"]:
             log(f"  {line}")
         log("Re-run once done.")
+        log(fix_up_guidance(escalation.parent))
         sys.exit(rc)
     if rc != 0:
         if escalation.exists():
@@ -242,6 +244,8 @@ def run(feature: str):
         _run_stage(spec_dir, feature, stage)
 
     log("Pipeline complete. All stages passed.")
+    for line in decisions_to_confirm(spec_dir).splitlines():
+        log(line)
 
 
 if __name__ == "__main__":
