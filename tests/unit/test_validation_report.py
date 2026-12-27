@@ -90,6 +90,15 @@ Trailing prose that is not a scenario.
 
 
 class TestSourceIssue(unittest.TestCase):
+    def test_post_launch_success_criteria_are_not_validated(self):
+        spec = (
+            "## Success Criteria\n\n"
+            "- **SC-001**: Users sort a list in one tap.\n"
+            "- **SC-002**: 40% of families use sorting within a month (post-launch).\n"
+        )
+        ids = [s.id for s in vr.extract_scenarios(spec, None)]
+        self.assertEqual(ids, ["SC-001"])
+
     def test_header_line(self):
         self.assertEqual(vr.source_issue(SPEC), 42)
 

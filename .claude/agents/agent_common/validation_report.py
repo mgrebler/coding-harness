@@ -31,6 +31,10 @@ COVERED_BY = "covered_by"
 # manual-check list instead of escalating: 22 of sprognoggin's 23 ch-6 runs
 # over 077-104 escalated, most on entries like these.
 MANUAL = "manual"
+# A success criterion only measurable after launch (a rate over weeks, a score
+# over many real users). Validation skips it: ~20 such criteria across 8
+# sprognoggin features each came back BLOCKED and escalated.
+POST_LAUNCH_TAG = "(post-launch)"
 
 COMMENT_MARKER_PREFIX = "<!-- ch-6-validate sha="
 
@@ -88,9 +92,14 @@ def _acceptance_scenarios(spec: str) -> list[Scenario]:
 def extract_scenarios(spec: str, quickstart: str | None) -> list[Scenario]:
     """Every scenario the validation agent must report on: each user story's
     numbered acceptance scenarios (US<n>-AS<m>), each success criterion
-    (SC-NNN), and each top-level section of quickstart.md (QS-<n>)."""
+    (SC-NNN) not tagged POST_LAUNCH_TAG, and each top-level section of
+    quickstart.md (QS-<n>)."""
     scenarios = _acceptance_scenarios(spec)
-    scenarios += [Scenario(m[1], m[2].strip()) for m in _SUCCESS_CRITERION_RE.finditer(spec)]
+    scenarios += [
+        Scenario(m[1], m[2].strip())
+        for m in _SUCCESS_CRITERION_RE.finditer(spec)
+        if POST_LAUNCH_TAG not in m[2].lower()
+    ]
     if quickstart:
         scenarios += [
             Scenario(f"QS-{n}", m[1]) for n, m in enumerate(_SECTION_RE.finditer(quickstart), 1)

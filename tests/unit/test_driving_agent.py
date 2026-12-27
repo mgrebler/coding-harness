@@ -86,7 +86,7 @@ class TestAssumeCheapChoices(unittest.TestCase):
         assumed. The guidance is printed with every stop, so the skills point at it
         instead of keeping their own copies of its lists."""
         skills = sorted((AGENTS_DIR.parent / "skills").glob("ch-*auto/SKILL.md"))
-        self.assertEqual(len(skills), 7)
+        self.assertEqual(len(skills), 8)
         for skill in skills:
             with self.subTest(skill=skill.parent.name):
                 text = skill.read_text(encoding="utf-8")

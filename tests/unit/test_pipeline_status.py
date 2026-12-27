@@ -86,11 +86,11 @@ class TestRender(_ProjectCase):
         self.assertEqual(self._render(), "")
 
     def test_active_stage_shows_step_iteration_and_elapsed(self):
-        self._complete("ch-1-plan", "ch-2-tasks")
+        self._complete("ch-0-spec", "ch-1-plan", "ch-2-tasks")
         self._log(_entry("test", "test quality review", iteration=2, max_it=3))
         self.assertEqual(
             self._render(),
-            "012-foo  plan ✓ │ tasks ✓ │ test ▶ test quality review 2/3 · 14m"
+            "012-foo  spec ✓ │ plan ✓ │ tasks ✓ │ test ▶ test quality review 2/3 · 14m"
             " │ implement · │ docs · │ validate ⊘",
         )
 
@@ -226,7 +226,7 @@ class TestScript(_ProjectCase):
         )
         self.assertEqual(
             result.stdout,
-            "012-foo  plan ✓ │ tasks · │ test · │ implement · │ docs · │ validate ⊘\n",
+            "012-foo  spec · │ plan ✓ │ tasks · │ test · │ implement · │ docs · │ validate ⊘\n",
         )
 
 
