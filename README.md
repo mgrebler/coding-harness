@@ -1,6 +1,6 @@
 # coding-harness
 
-coding-harness builds on [GitHub's SpecKit](https://github.com/github/spec-kit) spec-driven flow — specify → plan → tasks → implement — and adds autonomous agents that drive each stage, plus a strict test-first split between writing tests and writing implementation code, and a final stage that keeps a persistent user/maintainer documentation set current: `specify → ch-1-plan-auto → ch-2-tasks-auto → ch-3-test-auto → ch-4-implement-auto → ch-5-docs-auto`, optionally followed by `ch-6-validate-auto`, which validates the feature on a deployed preview and records evidence for the PR reviewer.
+coding-harness builds on [GitHub's SpecKit](https://github.com/github/spec-kit) spec-driven flow — specify → plan → tasks → implement — and adds autonomous agents that drive each stage, plus a strict test-first split between writing tests and writing implementation code, and a final stage that keeps a persistent user/maintainer documentation set current: `specify (+ spec review) → ch-1-plan-auto → ch-2-tasks-auto → ch-3-test-auto → ch-4-implement-auto → ch-5-docs-auto`, optionally followed by `ch-6-validate-auto`, which validates the feature on a deployed preview and records evidence for the PR reviewer.
 
 **Why this matters:** agentic development is fast, but code that "looks right" can quietly drift from your architecture, skip tests, or break conventions. coding-harness keeps agents fast *and* maintainable by gating every stage behind critic agents grounded in documents your team owns — `constitution.md`, `architecture.md`, `test-principles.md`, and more. A plan must pass an architecture review before tasks are generated; tests and implementation must pass a quality review before they're considered done. Humans remain the only ones who can merge to `main`.
 
@@ -71,7 +71,7 @@ git subtree pull --prefix=.coding-harness <harness-repo-url> main
 Every feature follows the same pipeline:
 
 ```
-specify → plan → tasks → test → implement → docs → [validate] → PR
+specify → spec review → plan → tasks → test → implement → docs → [validate] → PR
 ```
 
 Two modes are supported:
@@ -105,7 +105,8 @@ You are the gatekeeper at each stage: review the artifact, then run the next com
 
 - Creates a numbered feature branch (`NNN-feature-name`)
 - Writes `specs/NNN-feature/spec.md` from your description
-- Runs a quality checklist; asks for clarification (max 3 questions) if needed
+- Asks for clarification (max 3 questions) if needed
+- Runs an independent spec review (`ch_0_spec_auto.py`): a critic checks the spec for contradictions, conflicts with `docs/`, requirements open to two readings (including unstated empty states), and scenarios or success criteria that can't be checked before merge; a revision agent fixes what it can. Where a fix needs a product decision, you get the question instead (max 3). A success criterion only measurable after launch ends with `(post-launch)`, which deployed validation skips. Re-run it with `/ch-0-spec-auto --again` after editing a spec by hand
 - If `docs/` exists (see "Adopting the Docs Stage into an Existing Project" below), reads it first to tell new capability apart from a change to behaviour already documented there, so the spec frames it accordingly
 
 Already tracked as a GitHub issue? Use `/ch-specify-from-issue <issue-number-or-url>` instead — it fetches the issue's title and body via the `gh` CLI, delegates through `/ch-specify` (so it gets the same `docs/` grounding), and produces an identical `spec.md` with a source line back to the issue.
@@ -217,7 +218,7 @@ Review and edit `specs/NNN-feature/spec.md` if needed, then:
 /ch-plan-to-implement-auto
 ```
 
-This chains the stages — plan, tasks, test, implement, docs, and validate when enabled — with built-in critic loops at each authoring stage.
+This chains the stages — spec review (only when the spec hasn't passed one and has no `plan.md` yet), plan, tasks, test, implement, docs, and validate when enabled — with built-in critic loops at each authoring stage.
 
 The pipeline stops for you in three situations:
 
@@ -237,7 +238,8 @@ Everything else that's cheap to change later, the pipeline decides for itself ra
 
 | Command | Generation step | Critic gate(s) |
 |---------|-----------------|-----------------|
-| `/ch-specify` | `/speckit-specify` | (none — specify has no critic; adds `docs/` grounding only) |
+| `/ch-specify` | `/speckit-specify` | spec critic (via `ch_0_spec_auto.py`; replaces speckit's self-checklist); adds `docs/` grounding |
+| `/ch-0-spec-auto` | (none — reviews an existing spec.md) | spec critic |
 | `/ch-1-plan-auto` | `/speckit-plan` | plan critic (now also checks `docs/` consistency) → plan-architecture-review |
 | `/ch-2-tasks-auto` | `/speckit-tasks` | tasks critic |
 | `/ch-3-test-auto` | `/ch-3-test` | test critic → test-quality-review |
@@ -262,6 +264,8 @@ etc). Edit `.specify/pipeline.json` in your project root:
   "ollama_url": "http://host.docker.internal:11434",
   "default": { "provider": "claude" },
   "critics": {
+    "spec":                     "default",
+
     "plan":                     { "provider": "ollama", "model": "qwen3:30b-a3b" },
     "plan-architecture-review": { "provider": "ollama", "model": "qwen3:30b-a3b" },
 
@@ -289,7 +293,7 @@ the invoking Claude Code session already runs under" — so an absent config fil
 
 Each phase's secondary review key is named after the primary key it follows, so the
 pairing is explicit from the name alone: `plan` → `plan-architecture-review`, `test` →
-`test-quality-review`, `implement` → `implement-quality-review`. `tasks` and `docs`
+`test-quality-review`, `implement` → `implement-quality-review`. `spec`, `tasks` and `docs`
 have no secondary gate.
 
 ### Picking a specific Claude model
@@ -314,19 +318,20 @@ selector — it names the local/hosted model instead, per the usual fields below
 
 ### Pipeline stage toggles
 
-The test and docs stages can each be turned off entirely for a project, via a
+The spec review, test and docs stages can each be turned off entirely for a project, via a
 top-level `stages` object:
 
 ```json
 {
   "stages": {
+    "spec": { "enabled": true },
     "test": { "enabled": true },
     "docs": { "enabled": true }
   }
 }
 ```
 
-Both default to `true` when the config file is absent, has no `stages` key, or omits
+All three default to `true` when the config file is absent, has no `stages` key, or omits
 a specific stage — so this is purely opt-out. `plan`, `tasks`, and `implement` are not
 toggleable.
 
@@ -336,6 +341,9 @@ instead), and `/ch-4-implement-auto`'s test-gate preflight check (constitution �
 skipped — implementation proceeds directly from tasks.md without a prior red-state
 artifact. Set the toggle *before* generating `tasks.md` for a given feature; flipping it
 mid-feature, after `[TEST]` tasks already exist, leaves them permanently unchecked.
+
+Disabling `spec` makes `ch_0_spec_auto.py` a no-op, so `/ch-specify` and the pipeline skip
+the spec review.
 
 Disabling `docs` simply skips `/ch-5-docs-auto` (and the documentation gate, §20) —
 no ripple into any other stage.
@@ -590,6 +598,7 @@ top-level `generation` object in the same `.specify/pipeline.json`:
 {
   "ollama_url": "http://host.docker.internal:11434",
   "generation": {
+    "spec":      "default",
     "plan":      { "provider": "ollama", "model": "qwen3-coder:30b-a3b", "max_turns": 40 },
     "tasks":     "default",
     "test":      "default",

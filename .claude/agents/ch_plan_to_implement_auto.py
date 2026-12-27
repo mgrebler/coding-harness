@@ -2,7 +2,7 @@
 """
 .claude/agents/ch_plan_to_implement_auto.py
 
-Full-pipeline orchestrator: chains ch-1-plan-auto → ch-2-tasks-auto → ch-3-test-auto →
+Full-pipeline orchestrator: chains ch-0-spec-auto → ch-1-plan-auto → ch-2-tasks-auto → ch-3-test-auto →
 ch-4-implement-auto → ch-5-docs-auto → ch-6-validate-auto for a feature branch without
 stopping for review between stages. ch-6-validate-auto is opt-in and, when enabled, is
 the only stage that pushes (the feature branch, never forced) and opens a draft PR.
@@ -21,6 +21,8 @@ Resume behaviour:
   Stage completion is tracked via the natural result files each sub-script
   produces:
 
+  Spec stage done:      ch-0-spec-auto-complete (the review passed with no open
+                        questions; skipped for a feature whose plan.md already exists)
   Plan stage done:      ch-1-plan-architecture-review-result-*.json with status PASS
   Tasks stage done:     ch-2-tasks-critic-result-*.json with status PASS
   Test stage done:      ch-3-test-quality-review-result-*.json with status PASS
@@ -97,6 +99,7 @@ class Stage(NamedTuple):
 # passes and before finish_stage() — so a passing quality-review result does
 # not by itself prove the stage finished. Only its completion marker does.
 STAGES = (
+    Stage(0, "spec", None, toggleable=True),
     Stage(1, "plan", "ch-1-plan-architecture-review-result"),
     Stage(2, "tasks", "ch-2-tasks-critic-result"),
     Stage(3, "test", "ch-3-test-quality-review-result", toggleable=True),
@@ -111,7 +114,7 @@ STAGES = (
         escalation_file="ch-6-validate-escalation.md",
     ),
 )
-TOTAL_STAGES = len(STAGES)
+TOTAL_STAGES = STAGES[-1].number
 
 
 def _run_stage(spec_dir: Path, feature: str, stage: Stage) -> None:

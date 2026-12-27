@@ -276,11 +276,11 @@ STAGES_OFF_BY_DEFAULT = frozenset({"validate"})
 
 def is_stage_enabled(stage: str) -> bool:
     """
-    Whether a toggleable pipeline stage ("test", "docs" or "validate") is
+    Whether a toggleable pipeline stage ("spec", "test", "docs" or "validate") is
     enabled for this project, per the top-level "stages" object in
     .specify/pipeline.json. When the config file is missing, has no "stages"
-    key, or has no entry for this specific stage, test and docs default to
-    enabled and validate to disabled — validate can't run without the
+    key, or has no entry for this specific stage, spec, test and docs default
+    to enabled and validate to disabled — validate can't run without the
     project-supplied "validation" block, so it is opt-in.
     """
     default = stage not in STAGES_OFF_BY_DEFAULT
@@ -401,7 +401,7 @@ def _resolve_generation_entry(raw: dict, stage_override: str | dict | None) -> d
 def load_local_llm_generation_config(stage: str) -> dict | None:
     """
     Read .specify/pipeline.json and resolve the local-agentic-loop config
-    for the given generation stage ("plan"/"tasks"/"test"/"implement"/
+    for the given generation stage ("spec"/"plan"/"tasks"/"test"/"implement"/
     "docs"/"validate"), from the top-level "generation" object — a sibling to
     "critics", not a variant of it (see agent_common/local_agent_loop.py's
     module docstring for why generation needs its own top-level section).

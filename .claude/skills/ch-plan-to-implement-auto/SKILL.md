@@ -1,12 +1,12 @@
 ---
 name: ch-plan-to-implement-auto
-description: Runs the full plan → tasks → test → implement → docs → validate pipeline for the current feature branch unattended, without stopping for review between stages. Chains ch_1_plan_auto.py, ch_2_tasks_auto.py, ch_3_test_auto.py, ch_4_implement_auto.py, ch_5_docs_auto.py, and (when enabled) ch_6_validate_auto.py sequentially. Resume-safe — re-running after any interruption continues from the first incomplete stage.
+description: Runs the full spec review → plan → tasks → test → implement → docs → validate pipeline for the current feature branch unattended, without stopping for review between stages. Chains ch_0_spec_auto.py, ch_1_plan_auto.py, ch_2_tasks_auto.py, ch_3_test_auto.py, ch_4_implement_auto.py, ch_5_docs_auto.py, and (when enabled) ch_6_validate_auto.py sequentially. Resume-safe — re-running after any interruption continues from the first incomplete stage.
 user-invocable: true
 ---
 
 # Plan-to-Implement Auto-Orchestrator
 
-Run the full automated pipeline for the current feature branch: plan generation,
+Run the full automated pipeline for the current feature branch: spec review, plan generation,
 task generation, test writing, implementation, and documentation — chained
 end-to-end without stopping for human review between stages.
 
@@ -48,7 +48,13 @@ the status line.
 
 ## What the script does
 
-Runs five stages in sequence. Each stage must pass before the next begins.
+Runs the stages below in sequence. Each stage must pass before the next begins.
+
+**Stage 0 — Spec review** (`ch_0_spec_auto.py`, on by default, `stages.spec.enabled`):
+- Runs only when the spec hasn't passed review yet and no `plan.md` exists (`/ch-specify` normally ran it already)
+- Runs iterative spec critic review (up to 3 iterations); the revision agent edits only `spec.md`
+- Stops WAITING with `ch-0-spec-questions.md` when a fix needs a product decision — answer the questions in `spec.md`, then re-run
+- Commits nothing; the plan stage's commit includes the spec
 
 **Stage 1 — Plan** (`ch_1_plan_auto.py`):
 - Generates `plan.md` via the plan agent
@@ -93,6 +99,7 @@ files each sub-script produces:
 
 | Stage done when... | File present with status PASS |
 |---|---|
+| Spec review | `specs/<feature>/ch-0-spec-auto-complete` (a completion marker, not a result file) |
 | Plan | `specs/<feature>/ch-1-plan-architecture-review-result-*.json` |
 | Tasks | `specs/<feature>/ch-2-tasks-critic-result-*.json` |
 | Test | `specs/<feature>/ch-3-test-quality-review-result-*.json` |
@@ -109,6 +116,7 @@ and logs which escalation file to review:
 
 | Stage | Escalation file |
 |---|---|
+| Spec review | `specs/<feature>/ch-0-spec-critic-escalation.md` |
 | Plan | `specs/<feature>/ch-1-plan-critic-escalation.md` |
 | Tasks | `specs/<feature>/ch-2-tasks-critic-escalation.md` |
 | Test | `specs/<feature>/ch-3-test-critic-escalation.md` |

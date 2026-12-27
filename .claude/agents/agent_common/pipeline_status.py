@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 LOG_NAME = "pipeline-status.log"
-STAGES = ("plan", "tasks", "test", "implement", "docs", "validate")
+STAGES = ("spec", "plan", "tasks", "test", "implement", "docs", "validate")
 _OFF_BY_DEFAULT = {"validate"}
 ESCALATED = "escalated"
 PAUSED = "paused: usage limit"
@@ -157,7 +157,7 @@ def render(project_dir: Path, feature: str, now: datetime | None = None) -> str:
     entries = _last_entries(spec_dir)
     done = {
         name
-        for number, name in enumerate(STAGES, 1)
+        for number, name in enumerate(STAGES)
         if (spec_dir / f"ch-{number}-{name}-auto-complete").exists()
     }
     if not entries and not done:

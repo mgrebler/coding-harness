@@ -6,13 +6,17 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / ".claude/agents"))
+from ch_0_spec_critic import build_spec_critic_prompt
 from ch_1_plan_architecture_critic import build_architecture_review_prompt
-from ch_1_plan_critic import build_plan_critic_prompt, format_docs
+from ch_1_plan_critic import build_plan_critic_prompt
 from ch_2_tasks_critic import build_tasks_critic_prompt, tasks_rules
 from ch_3_test_critic import build_test_critic_prompt
 from ch_3_test_quality_critic import build_test_quality_review_prompt
 from ch_4_implement_critic import build_implement_critic_prompt
 from ch_4_implement_quality_critic import build_quality_review_prompt
+
+from agent_common.files import format_docs
+from agent_common.validation_report import POST_LAUNCH_TAG
 
 
 class PromptBuilderCommonTests:
@@ -32,6 +36,35 @@ class PromptBuilderCommonTests:
         self.assertIn('"status"', prompt)
         self.assertIn('"violations"', prompt)
         self.assertIn("PASS or FAIL", prompt)
+
+
+class TestSpecCriticPrompt(PromptBuilderCommonTests, unittest.TestCase):
+    def _build(self, **kwargs):
+        defaults = {
+            "constitution": "CONST",
+            "product_context": "PRODUCT",
+            "docs": "DOCS",
+            "spec": "SPEC",
+            "iteration": 1,
+        }
+        defaults.update(kwargs)
+        return build_spec_critic_prompt(**defaults)
+
+    def test_memory_documents_injected(self):
+        prompt = self._build(constitution="MY_CONST", product_context="MY_PRODUCT", docs="MY_DOCS")
+        for text in ("MY_CONST", "MY_PRODUCT", "MY_DOCS"):
+            self.assertIn(text, prompt)
+
+    def test_every_rule_present(self):
+        prompt = self._build()
+        for rule in ("S1 ", "S2 ", "S3 ", "S4 ", "S5 ", "S6 "):
+            self.assertIn(rule, prompt)
+
+    def test_post_launch_criteria_are_named_by_their_tag(self):
+        self.assertIn(POST_LAUNCH_TAG, self._build())
+
+    def test_open_questions_are_left_to_the_human(self):
+        self.assertIn("must not answer them", self._build())
 
 
 class TestPlanCriticPrompt(PromptBuilderCommonTests, unittest.TestCase):

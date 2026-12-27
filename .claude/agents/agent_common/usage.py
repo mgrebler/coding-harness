@@ -48,6 +48,7 @@ TOKEN_FIELDS = ("input", "cache_write", "cache_read", "output")
 # Harness subagents are named after their stage, and a harness session that
 # runs no subagent is ch-6's.
 _AGENT_STAGES = {
+    "spec": "spec",
     "plan": "plan",
     "architecture": "plan",
     "tasks": "tasks",

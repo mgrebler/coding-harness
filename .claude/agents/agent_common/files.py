@@ -295,6 +295,21 @@ def format_directory_outline(
     return "\n\n".join(sections)
 
 
+# The whole docs/ tree is what pushed 12 of 19 live-run plan prompts to
+# 104k-147k tokens (sprognoggin's docs/ alone was ~87k). Level 1 keeps full text
+# only for docs files the critic's artifacts cite and reduces the rest to
+# headings; level 2 is headings only.
+DOCS_REDUCTION_LEVELS = 2
+
+
+def format_docs(tree: dict[str, str], cited_in: str, level: int) -> str:
+    empty = "(docs/ not yet created)"
+    if level == 0:
+        return format_directory_tree(tree, empty)
+    cited = {path for path in tree if level == 1 and f"docs/{path}" in cited_in}
+    return format_directory_outline(tree, cited, empty)
+
+
 def format_directory_tree(tree: dict[str, str], empty_message: str = "(no files)") -> str:
     """Format a {relative_path: content} mapping (from read_directory_tree) into a
     prompt-ready block of --- path --- sections."""

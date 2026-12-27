@@ -145,11 +145,11 @@ class TestRunStage(unittest.TestCase):
             return run
 
     def test_stage_with_a_passing_gate_result_is_skipped(self):
-        run = self._run(ptia.STAGES[1], ["ch-2-tasks-critic-result-1.json"])
+        run = self._run(ptia.STAGES[2], ["ch-2-tasks-critic-result-1.json"])
         run.assert_not_called()
 
     def test_implement_reruns_until_its_completion_marker_exists(self):
-        implement = ptia.STAGES[3]
+        implement = ptia.STAGES[4]
         run = self._run(implement, ["ch-4-implement-code-quality-review-result-1.json"])
         run.assert_called_once_with(
             ["python", ".claude/agents/ch_4_implement_auto.py", "--feature", "001-feat"]
@@ -158,18 +158,30 @@ class TestRunStage(unittest.TestCase):
 
     def test_disabled_toggleable_stage_is_skipped(self):
         with patch.object(ptia, "is_stage_enabled", return_value=False):
-            self._run(ptia.STAGES[4]).assert_not_called()
+            self._run(ptia.STAGES[5]).assert_not_called()
 
     def test_validate_always_delegates_to_its_own_per_commit_resume(self):
-        validate = ptia.STAGES[5]
+        validate = ptia.STAGES[6]
         with patch.object(ptia, "is_stage_enabled", return_value=True):
             run = self._run(validate, ["ch-6-validate-auto-complete"])
         run.assert_called_once_with(
             ["python", ".claude/agents/ch_6_validate_auto.py", "--feature", "001-feat"]
         )
 
+    def test_spec_review_runs_until_its_completion_marker_exists(self):
+        spec = ptia.STAGES[0]
+        with patch.object(ptia, "is_stage_enabled", return_value=True):
+            run = self._run(spec, ["ch-0-spec-critic-result-1.json"])
+            run.assert_called_once_with(
+                ["python", ".claude/agents/ch_0_spec_auto.py", "--feature", "001-feat"]
+            )
+            self._run(spec, ["ch-0-spec-auto-complete"]).assert_not_called()
+
+    def test_spec_review_names_its_own_escalation_file(self):
+        self.assertEqual(ptia.STAGES[0].escalation, "ch-0-spec-critic-escalation.md")
+
     def test_validate_names_its_own_escalation_file(self):
-        self.assertEqual(ptia.STAGES[5].escalation, "ch-6-validate-escalation.md")
+        self.assertEqual(ptia.STAGES[6].escalation, "ch-6-validate-escalation.md")
 
 
 class TestRun(unittest.TestCase):

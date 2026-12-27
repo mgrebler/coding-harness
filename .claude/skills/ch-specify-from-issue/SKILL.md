@@ -92,9 +92,10 @@ You **MUST** consider the user input before proceeding (if not empty).
    is no such line, after the last `**...**:` header line under the title), matching the
    surrounding header lines' trailing-whitespace style. Add it only once — if the spec already
    has a `**Source Issue**:` line, update it instead. `ch-6-validate-auto` reads this line to add
-   `Closes #<number>` to the feature's PR.
+   `Closes #<number>` to the feature's PR. The delegated flow's spec review (`/ch-specify` Step 3)
+   runs before this line is added; the line doesn't change what it reviewed.
 
-7. **Report completion.** After the delegated flow reports completion (`SPECIFY_FEATURE_DIRECTORY`, `SPEC_FILE`, checklist summary), replace its generic "readiness for next phase" line (which points at `/speckit-clarify` or `/speckit-plan`) with next steps for the `ch-` automated pipeline instead — this command is part of that family, not the manual one:
+7. **Report completion.** After the delegated flow reports completion (`SPECIFY_FEATURE_DIRECTORY`, `SPEC_FILE`, spec review result), replace its generic "readiness for next phase" line (which points at `/speckit-clarify` or `/speckit-plan`) with next steps for the `ch-` automated pipeline instead — this command is part of that family, not the manual one:
    ```
    Spec is ready for planning. Run /ch-1-plan-auto to generate and critic-review the plan
    (recommended for review between each stage), or /ch-plan-to-implement-auto to run the

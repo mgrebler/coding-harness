@@ -104,7 +104,10 @@
 
 <!--
   ACTION REQUIRED: Define measurable success criteria.
-  These must be technology-agnostic and measurable.
+  These must be technology-agnostic and measurable, and checkable before merge (on the
+  deployed preview, by a test, or by an operator command). A criterion that can only be
+  measured after launch (a rate over weeks, a satisfaction score) ends with the tag
+  (post-launch): the spec review accepts it and deployed validation skips it.
 -->
 
 ### Measurable Outcomes
