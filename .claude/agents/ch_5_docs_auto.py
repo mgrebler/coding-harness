@@ -30,14 +30,12 @@ Resume behaviour:
   - If the last critic result was FAIL, re-runs the revision agent before the next critic
   - If a critic result was already PASS, exits immediately (no work to do)
 
-  The pre-merge snapshot of docs/ (specs/$FEATURE/ch-5-docs-baseline/) is only
-  taken once per feature — if it already exists, it is NOT overwritten, since a
-  re-run must diff against the state *before this feature's merge began*, not
-  against a partially-merged intermediate state.
+  The critic's regression baseline is docs/ as committed at HEAD. That holds
+  across resumes only because nothing in this stage commits until the critic
+  passes — the docs agent never commits its own work.
 """
 
 import json
-import shutil
 import sys
 from pathlib import Path
 
@@ -84,19 +82,6 @@ def preflight(spec_dir: Path, feature: str) -> None:
             f"(no {spec_dir}/ch-4-implement-auto-complete marker). Run ch-4-implement-auto first."
         )
         sys.exit(1)
-
-
-def snapshot_baseline(spec_dir: Path) -> None:
-    """Copy the current docs/ tree to specs/$FEATURE/ch-5-docs-baseline/, once per
-    feature. Never overwrites an existing baseline — a re-run after interruption
-    must keep diffing against the state before THIS feature's merge began."""
-    baseline_dir = spec_dir / "ch-5-docs-baseline"
-    if baseline_dir.exists():
-        return
-    if DOCS_DIR.exists():
-        shutil.copytree(DOCS_DIR, baseline_dir)
-    else:
-        baseline_dir.mkdir(parents=True, exist_ok=True)
 
 
 def _is_own_output(path: str, spec_dir: Path) -> bool:
@@ -198,8 +183,6 @@ async def run(feature: str):
     budget = apply_escalation_review(
         spec_dir, "ch-5-docs-critic-escalation-review.md", RESULT_PREFIX, 3, log
     )
-
-    snapshot_baseline(spec_dir)
 
     if not list(spec_dir.glob(f"{RESULT_PREFIX}-*.json")):
         log("Running docs agent...")

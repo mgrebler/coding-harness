@@ -24,7 +24,7 @@ from agent_common.files import (
     read_feature_files,
     read_required,
 )
-from agent_common.git import get_changed_files
+from agent_common.git import get_changed_files, uncommitted_diff
 from agent_common.ollama import run_local_critic_cli
 
 CRITIC_RESULT_PREFIX = "ch-5-docs-critic-result"
@@ -38,7 +38,7 @@ def build_docs_critic_prompt(
     tasks: str,
     iteration: int,
     violations_block: str = "",
-    baseline_tree: str | None = None,
+    docs_diff: str | None = None,
     new_tree: str | None = None,
     changed_files_section: str | None = None,
     output_instructions: str = "",
@@ -46,8 +46,8 @@ def build_docs_critic_prompt(
     """
     Build the docs critic prompt.
 
-    baseline_tree:
-      None  → include instructions to read specs/$FEATURE/ch-5-docs-baseline/ with tools (Claude path)
+    docs_diff:
+      None  → include instructions to run `git diff HEAD -- docs/` with tools (Claude path)
       str   → embed pre-fetched content (local LLM path)
 
     new_tree:
@@ -58,14 +58,23 @@ def build_docs_critic_prompt(
       None  → include git diff instructions (Claude path; agent reads files with tools)
       str   → embed pre-fetched content (local LLM path)
     """
-    if baseline_tree is None:
+    baseline_note = (
+        "docs/ as committed at HEAD is the baseline: the tree as it stood BEFORE this run's "
+        "merge. Files that exist only in the CANDIDATE tree (untracked) are new this run; if "
+        "HEAD has no docs/ at all, this is the first-ever docs run and there is no baseline "
+        "to regress against."
+    )
+    if docs_diff is None:
         baseline_input = (
-            "Baseline: read every file under specs/$FEATURE/ch-5-docs-baseline/ if it exists "
-            "(this is the docs/ tree as it stood BEFORE this run's merge — absence means this "
-            "is the first-ever docs run, so there is no baseline to regress against)."
+            f"Baseline diff: run `git diff HEAD -- docs/` to see every change this run made to "
+            f"committed docs/ files, and `git status --porcelain docs/` to list new files. "
+            f"{baseline_note}"
         )
     else:
-        baseline_input = f"--- BASELINE docs/ TREE (before this run's merge) ---\n{baseline_tree}"
+        baseline_input = (
+            f"--- BASELINE DIFF (`git diff HEAD -- docs/`: changes to committed docs/ files) ---\n"
+            f"{docs_diff}\n{baseline_note}"
+        )
 
     if new_tree is None:
         new_tree_input = "Candidate: read every file under docs/ (the tree AFTER this run's merge) using Glob/Read."
@@ -137,9 +146,9 @@ per the Placement rules — e.g. a task-oriented "how do I..." guide is not buri
 shipped diff) has a corresponding new-or-updated file in the CANDIDATE tree; nothing in the
 CANDIDATE tree describes behaviour absent from the shipped diff/spec (hallucination guard).
 
-§D3 No Regression vs. Baseline [BLOCKING]: every file in the BASELINE tree that this feature did
-not need to touch is still present and unchanged in the CANDIDATE tree, or was deliberately and
-correctly removed/rewritten for a reason traceable to this feature's diff — not silently dropped.
+§D3 No Regression vs. Baseline [BLOCKING]: every deletion or rewrite in the BASELINE DIFF is
+traceable to this feature's diff — no committed docs/ file this feature did not need to touch was
+changed, and none was silently dropped.
 
 §D4 Internal Consistency [BLOCKING]: no two files in the CANDIDATE tree describe the same
 capability with contradictory details.
@@ -210,10 +219,7 @@ def main():
             "ch-5-docs-critic", MEMORY_DIR / "documentation-principles.md"
         )
 
-        baseline_tree = format_directory_tree(
-            read_directory_tree(spec_dir / "ch-5-docs-baseline"),
-            empty_message="(no baseline — this is the first docs run for this project)",
-        )
+        docs_diff = uncommitted_diff("docs/") or "(no changes to committed docs/ files)"
         new_tree = format_directory_tree(
             read_directory_tree(Path("docs")),
             empty_message="(docs/ is empty — nothing was written)",
@@ -227,7 +233,7 @@ def main():
             plan,
             tasks,
             iteration,
-            baseline_tree=baseline_tree,
+            docs_diff=docs_diff,
             new_tree=new_tree,
             changed_files_section=changed_sources,
         )

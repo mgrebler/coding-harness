@@ -163,6 +163,21 @@ class TestGetChangedFiles(unittest.TestCase):
         self.assertIn("+v2", git.branch_diff("existing.py"))
         self.assertIsNone(git.branch_diff("committed.py"))
 
+    def test_uncommitted_diff_is_relative_to_head_not_the_base_branch(self):
+        """The docs critic's regression baseline: changes since HEAD only, so the
+        branch's committed work stays out and a deletion shows in full."""
+        Path("existing.py").write_text("v2\n")
+        Path("committed.py").unlink()
+        Path("untracked.py").write_text("new\n")
+        diff = git.uncommitted_diff(".")
+        self.assertIn("+v2", diff)
+        self.assertIn("deleted file mode", diff)
+        self.assertIn("-x", diff)
+        self.assertNotIn("untracked.py", diff)
+
+    def test_uncommitted_diff_is_empty_for_a_clean_tree(self):
+        self.assertEqual(git.uncommitted_diff("."), "")
+
 
 if __name__ == "__main__":
     unittest.main()

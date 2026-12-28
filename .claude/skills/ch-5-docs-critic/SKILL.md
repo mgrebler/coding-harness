@@ -47,10 +47,16 @@ template. Locate the referenced content by its heading text if the number has dr
 | Spec | `$SPEC_DIR/spec.md` |
 | Plan | `$SPEC_DIR/plan.md` |
 | Tasks | `$SPEC_DIR/tasks.md` |
-| Baseline docs tree | `$SPEC_DIR/ch-5-docs-baseline/` (all files, if present — absence means this is the first-ever docs run) |
 | Candidate docs tree | `docs/` (all files) |
 
-### Step 2 — Identify the shipped diff
+### Step 2 — Identify the baseline diff
+
+`docs/` as committed at HEAD is the baseline — the tree before this run's merge (the docs stage
+commits nothing until the critic passes). Run `git diff HEAD -- docs/` for every change to
+committed docs files and `git status --porcelain docs/` for new ones. If HEAD has no `docs/`, this
+is the first-ever docs run and there is no baseline to regress against.
+
+### Step 3 — Identify the shipped diff
 
 Run `git fetch origin main --quiet` (ignore failure — offline/no remote), then
 `git diff origin/main...HEAD --name-only` if `origin/main` resolves, else
@@ -74,7 +80,7 @@ not_applicable entry, or an implicit pass (no entry needed for clean passes).
 - Nothing in the candidate tree describes behaviour absent from the shipped diff/spec
 
 ### §D3 — No Regression vs. Baseline [BLOCKING]
-- Every file in the baseline tree that this feature did not need to touch is unchanged in the candidate tree, or was deliberately and correctly removed/rewritten for a reason traceable to this feature's diff
+- Every deletion or rewrite in the baseline diff is traceable to this feature's diff; no committed docs file this feature did not need to touch was changed
 - No file was silently dropped
 
 ### §D4 — Internal Consistency [BLOCKING]
