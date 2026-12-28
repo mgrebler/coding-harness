@@ -52,8 +52,8 @@ def _setup_tmpdir(docs_fixture_dir: Path) -> Path:
 
     (tmpdir / ".specify" / "pipeline.json").write_text(json.dumps(LOCAL_LLM_CONFIG))
 
-    # No specs/001-health-endpoint/ch-5-docs-baseline/ — this is the first-ever docs
-    # run for this fixture project, so there is nothing to regress against.
+    # docs/ is left uncommitted — this is the first-ever docs run for this fixture
+    # project, so HEAD has no docs/ to regress against.
     setup_git_repo(
         tmpdir,
         {

@@ -35,13 +35,12 @@ Wait for the script to complete and relay its output to the user.
 ## What the script does
 
 1. Validates pre-flight conditions (spec.md, plan.md, tasks.md exist; the ch-4-implement stage is complete)
-2. Snapshots the pre-merge `docs/` tree to `specs/$FEATURE/ch-5-docs-baseline/` (once per feature — never overwritten on resume)
-3. Runs the docs agent to merge this feature's shipped behaviour into `docs/` — bootstrapping the full Diátaxis structure (`index.md`, `tutorials/`, `how-to/`, `reference/`, `explanation/`, `maintainer/`) if `docs/` doesn't exist yet, or merging in place if it does
-4. Runs an iterative single-gate review loop (up to 3 iterations):
+2. Runs the docs agent to merge this feature's shipped behaviour into `docs/` — bootstrapping the full Diátaxis structure (`index.md`, `tutorials/`, `how-to/`, `reference/`, `explanation/`, `maintainer/`) if `docs/` doesn't exist yet, or merging in place if it does
+3. Runs an iterative single-gate review loop (up to 3 iterations):
    - **Docs critic**: validates correct Diátaxis placement, merge accuracy against the shipped diff, no regression against the pre-merge baseline, internal consistency, staleness, cross-audience leakage, and structural completeness — per `.specify/memory/documentation-principles.md`
-5. Runs the revision agent between iterations to address any blocking violations
-6. On PASS: triggers auto-commit via the git extension
-7. On 3-iteration exhaustion: writes `specs/$FEATURE/ch-5-docs-critic-escalation.md` and exits non-zero
+4. Runs the revision agent between iterations to address any blocking violations
+5. On PASS: triggers auto-commit via the git extension
+6. On 3-iteration exhaustion: writes `specs/$FEATURE/ch-5-docs-critic-escalation.md` and exits non-zero
 
 The script is resume-safe: re-running after an interruption continues from the last
 incomplete step using result files as idempotency markers.

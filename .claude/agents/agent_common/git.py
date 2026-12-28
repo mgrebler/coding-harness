@@ -40,6 +40,13 @@ def head_commit() -> str:
     ).stdout.strip()
 
 
+def uncommitted_diff(path: str) -> str:
+    """`git diff HEAD -- path`: tracked changes since the last commit. Untracked
+    new files are left out — they have no committed version to diff against."""
+    result = subprocess.run(["git", "diff", "HEAD", "--", path], capture_output=True, text=True)
+    return result.stdout
+
+
 def dirty_files() -> list[str]:
     """Return every currently dirty path — staged, unstaged, or untracked —
     via `git status --porcelain`. Used to snapshot a baseline before a stage

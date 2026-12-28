@@ -1,7 +1,6 @@
 """Unit tests for ch_5_docs_auto.py's pure-Python helpers: preflight() (which
-gates the docs stage on ch-4-implement having actually completed) and
-snapshot_baseline() (which must capture the pre-merge docs/ tree exactly once
-per feature, never overwriting it on a later resumed run). No LLM calls."""
+gates the docs stage on ch-4-implement having actually completed) and the
+docs critic prompt's regression baseline. No LLM calls."""
 
 import json
 import os
@@ -80,71 +79,21 @@ class TestPreflight(unittest.TestCase):
                 docs_auto.preflight(spec_dir, "some-feature")
 
 
-class TestSnapshotBaseline(unittest.TestCase):
-    def test_copies_existing_docs_tree_to_baseline(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            spec_dir = root / "specs" / "some-feature"
-            spec_dir.mkdir(parents=True)
-            docs_dir = root / "docs"
-            (docs_dir / "reference").mkdir(parents=True)
-            (docs_dir / "index.md").write_text("# Product", encoding="utf-8")
-            (docs_dir / "reference" / "auth.md").write_text("# Auth", encoding="utf-8")
+class TestDocsCriticBaseline(unittest.TestCase):
+    """The critic's regression baseline is docs/ at HEAD, not a copied snapshot."""
 
-            original_cwd = Path.cwd()
-            try:
-                os.chdir(root)
-                docs_auto.snapshot_baseline(spec_dir)
-            finally:
-                os.chdir(original_cwd)
+    def _prompt(self, **kwargs):
+        return docs_auto.build_docs_critic_prompt("c", "p", "s", "pl", "t", 1, **kwargs)
 
-            baseline = spec_dir / "ch-5-docs-baseline"
-            self.assertTrue((baseline / "index.md").exists())
-            self.assertEqual((baseline / "index.md").read_text(encoding="utf-8"), "# Product")
-            self.assertEqual(
-                (baseline / "reference" / "auth.md").read_text(encoding="utf-8"), "# Auth"
-            )
+    def test_claude_path_tells_the_critic_to_diff_against_head(self):
+        prompt = self._prompt()
+        self.assertIn("git diff HEAD -- docs/", prompt)
+        self.assertNotIn("ch-5-docs-baseline", prompt)
 
-    def test_creates_empty_baseline_when_docs_does_not_exist(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            spec_dir = root / "specs" / "some-feature"
-            spec_dir.mkdir(parents=True)
-
-            original_cwd = Path.cwd()
-            try:
-                os.chdir(root)
-                docs_auto.snapshot_baseline(spec_dir)
-            finally:
-                os.chdir(original_cwd)
-
-            baseline = spec_dir / "ch-5-docs-baseline"
-            self.assertTrue(baseline.exists())
-            self.assertEqual(list(baseline.iterdir()), [])
-
-    def test_does_not_overwrite_existing_baseline_on_resume(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            spec_dir = root / "specs" / "some-feature"
-            baseline = spec_dir / "ch-5-docs-baseline"
-            baseline.mkdir(parents=True)
-            (baseline / "index.md").write_text("# Original pre-merge state", encoding="utf-8")
-
-            docs_dir = root / "docs"
-            docs_dir.mkdir()
-            (docs_dir / "index.md").write_text("# Partially merged state", encoding="utf-8")
-
-            original_cwd = Path.cwd()
-            try:
-                os.chdir(root)
-                docs_auto.snapshot_baseline(spec_dir)
-            finally:
-                os.chdir(original_cwd)
-
-            self.assertEqual(
-                (baseline / "index.md").read_text(encoding="utf-8"),
-                "# Original pre-merge state",
-            )
+    def test_local_path_embeds_the_diff(self):
+        prompt = self._prompt(docs_diff="-# Removed section")
+        self.assertIn("-# Removed section", prompt)
+        self.assertIn("BASELINE DIFF", prompt)
 
 
 class TestRunResumeCommitsOwnOutput(unittest.IsolatedAsyncioTestCase):
