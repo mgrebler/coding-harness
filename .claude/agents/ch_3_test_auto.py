@@ -17,8 +17,9 @@ The script derives the feature from the current git branch if --feature
 is not supplied, matching the behaviour of the speckit skills.
 
 Loop structure:
-  1. Test agent — writes failing tests for all unchecked [TEST] tasks in tasks.md,
-     records red-output artifacts in specs/$FEATURE/test-results/<TASKID>-red.txt
+  1. Test agent — writes failing tests for all unchecked [TEST] tasks in tasks.md, one
+     `test: <TASKID> ...` commit each; the orchestrator then runs the project's test
+     commands and kicks back any task whose tests don't fail (agent_common/red_state.py)
   2. Test critic — validates test files against test-principles.md, spec.md, and constitution.md
   3. Test quality review — validates assertion quality, test naming, and CI readiness
   Gates 2 and 3 must both PASS in the same iteration before the test phase is committed.
@@ -36,6 +37,7 @@ Resume behaviour:
 
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -43,7 +45,7 @@ from ch_3_test_critic import build_test_critic_prompt
 from ch_3_test_quality_critic import build_test_quality_review_prompt
 from claude_agent_sdk import AgentDefinition
 
-from agent_common import local_agent_loop, ollama, pipeline_status, task_groups
+from agent_common import git, local_agent_loop, ollama, pipeline_status, red_state, task_groups
 from agent_common.console import HUMAN_ACTION_EXIT_CODE, make_logger, setup_log_file
 from agent_common.critic_loop import (
     claude_gate,
@@ -64,11 +66,9 @@ from agent_common.files import (
     read_memory,
     require_spec_files,
 )
-from agent_common.preflight_checks import (
-    oversized_committed_files,
-    unchecked_task_lines,
-    validate_red_state_artifacts,
-)
+from agent_common.followup import record_non_blocking_concerns
+from agent_common.preflight_checks import oversized_committed_files, unchecked_task_lines
+from agent_common.project_conventions import looks_like_test_file
 from agent_common.resume_state import (
     apply_escalation_review,
     find_two_gate_resume_state,
@@ -80,6 +80,7 @@ UNDELIVERABLE_FILENAME = "test-undeliverable.md"
 _TASK_ID_RE = re.compile(r"\bT\d+\b")
 CRITIC_RESULT_PREFIX = "ch-3-test-critic-result"
 TEST_QUALITY_RESULT_PREFIX = "ch-3-test-quality-review-result"
+RED_STATE_MARKER = "ch-3-red-state-verified"
 log = make_logger(AGENT_NAME)
 
 
@@ -124,11 +125,13 @@ For each of those [TEST] tasks:
    - Acceptable failures: assertion failure, "not found" / "not implemented" error
    - Unacceptable failures: syntax errors in the test file itself (fix these first)
    - If a test passes immediately without any implementation, flag it — do NOT record it as red
-4. Save the failing output to specs/{feature}/test-results/<TASKID>-red.txt
-   (create the test-results/ directory if needed)
-5. Mark the [TEST] task as [x] in tasks.md
-6. Commit: git add <test file> specs/{feature}/tasks.md specs/{feature}/test-results/<TASKID>-red.txt
+4. Mark the [TEST] task as [x] in tasks.md
+5. Commit: git add <test file> specs/{feature}/tasks.md
            git commit -m "test: <TASKID> write failing tests for <description>"
+   One commit per task, its id in the subject: the orchestrator runs the project's tests
+   afterwards and checks that each task's test files fail. A test your constitution lets
+   pass from the start (a regression-guard exception) says
+   "Regression-guard exception: <why>" in its commit message body.
 
 If a [TEST] task cannot be written as a failing test before implementation — it needs the
 finished implementation, a deploy, a live service or an evaluation run — leave it unchecked
@@ -217,7 +220,6 @@ Key rules:
 - Read the file at each violation's location before modifying it
 - Apply the minimum change that addresses the violation
 - After all fixes, re-run the affected test files to confirm they still fail for the expected reason
-- Update red-output artifacts in specs/*/test-results/ if the test output changes
 - Commit fixed files: git add <test files> && git commit -m "fix: address test critic violations"
 - Do not stop until every violation in the list is addressed and committed
 
@@ -227,60 +229,105 @@ Key rules:
     )
 
 
+def _red_state_current(spec_dir: Path) -> bool:
+    """True if the red-state check passed and no test file has changed since."""
+    marker = spec_dir / RED_STATE_MARKER
+    if not marker.exists():
+        return False
+    changed = subprocess.run(
+        ["git", "diff", "--name-only", marker.read_text(encoding="utf-8").strip()],
+        capture_output=True,
+        text=True,
+    )
+    return changed.returncode == 0 and not any(
+        looks_like_test_file(p) for p in changed.stdout.splitlines()
+    )
+
+
+def _check_red_state(feature: str, spec_dir: Path) -> list[str]:
+    """Run the project's tests and return each [TEST] task whose tests don't
+    fail. Stops for a human when the run failed on its environment."""
+    tasks = read_file(spec_dir / "tasks.md")
+    task_ids = red_state.checked_test_tasks(tasks)
+    pipeline_status.step("checking red state")
+    result = red_state.check(task_ids, git.branch_base(), log)
+    if result.environment_failure:
+        log("WAITING: the test run failed on its environment, not the tests:")
+        log(f"  {result.environment_failure}")
+        log("Start the missing service or free the disk, then re-run this script.")
+        sys.exit(HUMAN_ACTION_EXIT_CODE)
+    if result.skipped:
+        record_non_blocking_concerns(
+            spec_dir,
+            feature,
+            "red state",
+            0,
+            [
+                {
+                    "title": "Red state was not checked",
+                    "severity": "High",
+                    "location": "constitution.md CI Requirements",
+                    "finding": "No test command was found in constitution.md or README.md, so "
+                    "nothing confirmed the [TEST] tasks' tests fail before implementation.",
+                }
+            ],
+        )
+    if not result.problems:
+        (spec_dir / RED_STATE_MARKER).write_text(git.head_commit() + "\n", encoding="utf-8")
+    return result.problems
+
+
 async def _run_red_state_gate(
     feature: str,
     spec_dir: Path,
     constitution: str,
     spec: str,
     plan: str,
-    tasks: str,
     test_principles: str,
 ) -> None:
-    """Deterministic §TQ2 pre-check: a *-red.txt artifact showing only an
-    infrastructure failure (connection refused, unreachable service, no
-    tests found) doesn't prove the test would fail without the
-    implementation — it proves the test never ran. Kick back to the test
-    agent directly (up to 2 attempts) before the critic loop, so the fix is
-    framed as "your test environment isn't running" rather than requiring
-    an LLM to infer that from a critic pass."""
+    """Confirm each [TEST] task's tests fail, by running them, before the
+    critic loop; kick a task whose tests don't fail back to the test agent (up
+    to 2 attempts), then stop for a human."""
+    if _red_state_current(spec_dir):
+        log("Red state already confirmed and no test file has changed since — skipping.")
+        return
     max_attempts = 2
     for attempt in range(1, max_attempts + 1):
-        issues = validate_red_state_artifacts(spec_dir / "test-results")
-        if not issues:
+        problems = _check_red_state(feature, spec_dir)
+        if not problems:
             return
-
-        issue_lines = "\n".join(f"- {name}: {reason}" for name, reason in issues.items())
+        problem_lines = "\n".join(f"- {p}" for p in problems)
         log(
-            f"Deterministic §TQ2 red-state check found {len(issues)} invalid artifact(s) "
-            f"(attempt {attempt}/{max_attempts}) — kicking back to test agent before critic loop..."
+            f"Red-state check: {len(problems)} task(s) whose tests don't fail "
+            f"(attempt {attempt}/{max_attempts}) — kicking back to the test agent:\n{problem_lines}"
         )
-        pipeline_status.step("fixing red-state artifacts", attempt, max_attempts)
-        user_prompt = (
-            f"The following red-state artifacts for feature {feature} do not prove a "
-            f"genuine test failure — most likely the test environment (database, dev "
-            f"server, or similar dependency) was not running when the test was captured, "
-            f"or the test actually passed:\n\n{issue_lines}\n\n"
-            f"For each one: ensure the required test environment is running, re-run the "
-            f"corresponding test, and re-save a genuine failing-assertion (or module-not-found) "
-            f"capture to the same specs/{feature}/test-results/<TASKID>-red.txt path. Do not "
-            f"write implementation code."
-        )
+        pipeline_status.step("fixing red state", attempt, max_attempts)
+        tasks = read_file(spec_dir / "tasks.md")
         await local_agent_loop.run_agent(
             log,
             "test",
             "test-agent",
-            lambda model: test_agent_definition(
+            lambda model, tasks=tasks: test_agent_definition(
                 constitution, spec, plan, tasks, test_principles, feature, model=model
             ),
-            user_prompt,
+            f"Running the project's test commands showed these [TEST] tasks for feature "
+            f"{feature} don't have a failing test:\n\n{problem_lines}\n\n"
+            "For each one, make its tests fail for the expected reason against the current "
+            "code (an assertion, or the not-yet-written module missing), or commit them as "
+            "`test: <TASKID> ...` if they aren't committed yet. A test that passes already "
+            "doesn't test the new behaviour. Do not write implementation code.",
         )
+    _stop_on_red_state(_check_red_state(feature, spec_dir))
 
-    remaining = validate_red_state_artifacts(spec_dir / "test-results")
-    if remaining:
-        log(
-            f"§TQ2 red-state check still finds {len(remaining)} invalid artifact(s) after "
-            f"{max_attempts} attempts — proceeding to critic loop, which will report them formally."
-        )
+
+def _stop_on_red_state(problems: list[str]) -> None:
+    if not problems:
+        return
+    log("FAIL: these [TEST] tasks' tests don't fail before implementation:")
+    for problem in problems:
+        log(f"  {problem}")
+    log("Make each one fail for the expected reason, commit it, and re-run this script.")
+    sys.exit(1)
 
 
 async def _run_test_agent_if_needed(
@@ -322,9 +369,8 @@ async def _run_test_agent_if_needed(
                 constitution, spec, plan, tasks, test_principles, feature, model=model
             ),
             f"Write failing tests for [TEST] tasks in specs/{feature}/tasks.md. No "
-            f"implementation code. Confirm each test fails for the expected reason. Save "
-            f"failing output to specs/{feature}/test-results/<TASKID>-red.txt. Mark each "
-            f"[TEST] task [x] in tasks.md after completing it.\n\n{brief}",
+            f"implementation code. Confirm each test fails for the expected reason. Mark each "
+            f"[TEST] task [x] in tasks.md and commit it as `test: <TASKID> ...`.\n\n{brief}",
         )
 
     tasks = await task_groups.run_in_groups(
@@ -397,9 +443,7 @@ async def run(feature: str):
         feature, spec_dir, tasks, agents_constitution, spec, plan, test_principles
     )
 
-    await _run_red_state_gate(
-        feature, spec_dir, agents_constitution, spec, plan, tasks, test_principles
-    )
+    await _run_red_state_gate(feature, spec_dir, agents_constitution, spec, plan, test_principles)
 
     if finish_if_already_passing(
         log,
@@ -445,6 +489,9 @@ async def run(feature: str):
         )
 
     async def on_both_pass(quality_result: dict) -> None:
+        if not _red_state_current(spec_dir):
+            log("Test files changed since the red-state check — checking again...")
+            _stop_on_red_state(_check_red_state(feature, spec_dir))
         oversized = oversized_committed_files()
         if oversized:
             log("FAIL: oversized file(s) committed on this branch — human review required.")
@@ -487,7 +534,6 @@ async def run(feature: str):
                     plan,
                     read_file(spec_dir / "tasks.md"),
                     test_principles,
-                    feature,
                     iteration,
                     violations_block=violations_block,
                     output_instructions=output_instructions,

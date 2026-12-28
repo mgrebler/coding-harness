@@ -37,9 +37,12 @@ Wait for the script to complete and relay its output to the user.
 1. Validates pre-flight conditions (spec.md, plan.md, tasks.md exist)
 2. Runs the test agent to write failing tests for all unchecked [TEST] tasks in tasks.md, up to 10 tasks of one tasks.md phase per fresh session; each session appends a code map to `code-notes.md`, which later sessions and the implement stage start from
    (skipped if all [TEST] tasks are already checked off)
+   Then runs the project's test commands (constitution CI Requirements) and checks each task's
+   `test: <TASKID> ...` commit's test files fail, kicking any that don't back to the test agent
+   (twice at most, then it stops for you)
 3. Runs an iterative two-gate review loop (up to 3 iterations):
-   - **Gate 1 — Test critic**: validates task traceability, red-state confirmation, spec
-     coverage, implementation leakage, test isolation, and stack compliance
+   - **Gate 1 — Test critic**: validates task traceability, spec coverage, implementation
+     leakage, test isolation, and stack compliance
    - **Gate 2 — Test quality review**: validates assertion quality, test naming, and CI
      readiness (runs only after Gate 1 passes)
    - Either gate FAIL → fix agent addresses violations in test files only → both gates re-run

@@ -158,6 +158,26 @@ def is_slow_check(label: str) -> bool:
     return any(kw in label.lower() for kw in _SLOW_KEYWORDS)
 
 
+def is_test_check(label: str) -> bool:
+    """True if label names a check that runs tests (not typecheck, lint or a build)."""
+    return "test" in label.lower() or is_slow_check(label)
+
+
+_SHELL_METACHARACTERS = ("&&", "||", ";", "|", ">", "<")
+
+
+def run_ci_command(cmd: list[str]) -> subprocess.CompletedProcess:
+    # A command parsed from a single constitution.md/README.md bullet (e.g.
+    # "pnpm test:backend && pnpm test:frontend") comes through shlex.split as
+    # a flat argv list where "&&" is just another token — subprocess.run(cmd)
+    # would pass it as a literal CLI argument rather than a shell operator.
+    # Plain space-join, not shlex.join: shlex.join would re-quote "&&" itself
+    # (e.g. into '&&'), which the shell then treats as a literal argument.
+    needs_shell = any(tok in _SHELL_METACHARACTERS for tok in cmd)
+    run_target = " ".join(cmd) if needs_shell else cmd
+    return subprocess.run(run_target, shell=needs_shell, capture_output=True, text=True)
+
+
 def resolve_ci_commands() -> list[tuple[str, list[str]]]:
     """
     Resolve the project's CI checks as an ordered list of (label, command) pairs.

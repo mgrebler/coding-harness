@@ -75,7 +75,11 @@ from agent_common.preflight_checks import (
     unchecked_task_lines,
     wholly_skipped_test_files,
 )
-from agent_common.project_conventions import is_slow_check, resolve_ci_commands
+from agent_common.project_conventions import (
+    is_slow_check,
+    resolve_ci_commands,
+    run_ci_command,
+)
 from agent_common.resume_state import (
     apply_escalation_review,
     find_passing_iteration,
@@ -150,15 +154,15 @@ def impl_agent_definition(
     test_stage_enabled: bool = True,
 ) -> AgentDefinition:
     load_test_artifact_step = (
-        "1. Load the paired [TEST] task's red-output artifact from specs/*/test-results/<PAIRED-TASKID>-red.txt\n"
-        "2. Read the test file(s) already written by the test phase for this behaviour\n"
+        "1. Run the test file(s) the paired [TEST] task wrote and read how they fail\n"
+        "2. Read those test file(s) in full\n"
         "3. Write the minimum implementation to make the failing tests pass\n"
         "4. Run the relevant test suite to confirm green"
         if test_stage_enabled
         else (
             "1. Skip this step — the test stage is disabled for this project "
             "(.specify/pipeline.json stages.test.enabled=false), so no paired [TEST] "
-            "task or red-output artifact exists\n"
+            "task exists\n"
             "2. Write the implementation for this task's behaviour, per spec.md/plan.md\n"
             "3. Run this project's typecheck/build command to confirm it's sound"
         )
@@ -312,10 +316,9 @@ Key rules:
 - If a violation genuinely requires a new or modified test to pin down a regression, you MAY
   add one — this is a sanctioned exception (see constitution §18, "Regression tests during a
   fix cycle") — but you MUST follow red-green discipline: write the test first, run it and
-  confirm it FAILS for the expected reason, save the failing output to
-  specs/*/test-results/<id>-red.txt (same convention as the test phase), THEN apply the code
-  fix and confirm the test goes green. State in the commit message that this is a sanctioned
-  regression-test-during-fix. Do not add a test without first recording its red state.
+  confirm it FAILS for the expected reason, commit it on its own, THEN apply the code fix
+  and confirm the test goes green. State in the commit message that this is a sanctioned
+  regression-test-during-fix. Do not add a test without first seeing it fail.
 - After all fixes, run this project's typecheck command as declared in constitution §12 (CI Requirements)
 - Run the relevant test suite to confirm nothing is broken
 - Before committing, re-check your diff against every item in the violations list above and
@@ -339,9 +342,6 @@ def _build_ci_commands(*, include_slow: bool) -> list[tuple[str, list[str]]]:
     if include_slow:
         return checks
     return [(label, cmd) for label, cmd in checks if not is_slow_check(label)]
-
-
-_SHELL_METACHARACTERS = ("&&", "||", ";", "|", ">", "<")
 
 
 # A failing e2e run's output is mostly accumulated dev-server noise (86% of
@@ -373,17 +373,7 @@ def _run_commands(commands: list[tuple[str, list[str]]]) -> CiRun:
     skipped: set[str] = set()
     for label, cmd in commands:
         log(f"CI: running {label}...")
-        # A command parsed from a single constitution.md/README.md bullet (e.g.
-        # "pnpm test:backend && pnpm test:frontend") comes through shlex.split as
-        # a flat argv list where "&&" is just another token — subprocess.run(cmd)
-        # would pass it as a literal CLI argument rather than a shell operator.
-        # Re-join and run through the shell whenever a shell metacharacter is present.
-        needs_shell = any(tok in _SHELL_METACHARACTERS for tok in cmd)
-        # Plain space-join, not shlex.join: shlex.join would re-quote "&&" itself
-        # (e.g. into '&&'), which the shell then treats as a literal argument
-        # again instead of an operator — exactly the bug being fixed here.
-        run_target = " ".join(cmd) if needs_shell else cmd
-        result = subprocess.run(run_target, shell=needs_shell, capture_output=True, text=True)
+        result = run_ci_command(cmd)
         output = f"{result.stdout}\n{result.stderr}"
         skipped.update(wholly_skipped_test_files(output))
         if result.returncode == 0:
@@ -450,7 +440,8 @@ def _test_update_stop(spec_dir: Path, notes: str, edits: dict, *why: str) -> NoR
         *(f"  {line}" for line in notes.splitlines() if line.strip()),
         *(f"  {path} (edited during implementation): {lines[0]}" for path, lines in edits.items()),
         "To resolve: add a [TEST] task per affected test file to tasks.md; make each update as a "
-        "test-phase commit (subject `test: ...`) with its red output in test-results/, reverting "
+        "test-phase commit (subject `test: <TASKID> ...`) that fails against the code from before "
+        "the implementation, reverting "
         f"any implementation-phase edits to those tests; delete {spec_dir / TEST_UPDATES_FILENAME}; "
         "then re-run this script.",
     )
@@ -490,7 +481,7 @@ async def _settle_test_updates(feature: str, spec_dir: Path, base: str) -> bool:
     tasks, added = test_updates.add_update_tasks(read_file(spec_dir / "tasks.md"), files)
     write_file(spec_dir / "tasks.md", tasks)
     await _run_test_update_agent(feature, spec_dir, base, tasks, added)
-    problems = test_updates.update_problems(spec_dir, since, added) or (
+    problems = test_updates.update_problems(spec_dir, since, base, added, log) or (
         await _review_test_updates(feature, spec_dir, since)
     )
     if problems:
@@ -530,15 +521,15 @@ async def _run_test_update_agent(
         f"behaviour the spec changes, or have defects (see each task in "
         f"specs/{feature}/tasks.md):\n{task_list}\n\n"
         "For each task: change only that file, and only what the spec change or the defect "
-        "requires. Never delete, skip or loosen an assertion beyond that. Then capture its "
-        "red state against the code from before the implementation, which this command puts "
+        "requires. Never delete, skip or loosen an assertion beyond that. Then confirm it "
+        "fails against the code from before the implementation, which this command puts "
         f"in place while it runs:\n  {run_against}\n"
-        f"saving the output to specs/{feature}/test-results/<TASKID>-red.txt. If the change "
-        "is setup only (a helper, a fixture, a type error) and no assertion changed, there is "
-        f'nothing to fail first: start the file with "{test_updates.SETUP_ONLY_HEADER}: '
-        '<why>" and then the passing run. Confirm the updated tests pass on the current '
-        "code. Mark the task [x] and commit the test file, tasks.md and the red file as "
-        "`test: <TASKID> update <file> for <reason>`. Commit nothing else.",
+        "The stage runs the same check after you. If the change is setup only (a helper, a "
+        "fixture, a type error) and no assertion changed, there is nothing to fail first: "
+        f'say "{test_updates.SETUP_ONLY_DECLARATION}: <why>" in the commit message body. '
+        "Confirm the updated tests pass on the current code. Mark the task [x] and commit "
+        "the test file and tasks.md as `test: <TASKID> update <file> for <reason>`. Commit "
+        "nothing else.",
     )
 
 

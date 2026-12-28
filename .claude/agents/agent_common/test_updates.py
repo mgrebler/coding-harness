@@ -5,23 +5,24 @@ test phase owns the change, so ch-4 used to stop for a human every time: 19
 stops in 17 of sprognoggin's 23 features over 077-104. ch-4 now adds a
 [TEST] task per affected file and has the test agent make the updates as
 test-phase commits. The implementation already exists by then, so each
-update's red state is captured against the stage's start-commit source,
+update's red state is checked against the stage's start-commit source,
 which start_commit_source puts back in place for the length of a command
-(see run_against_start.py, the agent's way in)."""
+(run_against_start.py is the agent's way in)."""
 
 import contextlib
 import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
-from agent_common.preflight_checks import TEST_PHASE_SUBJECT_RE, red_state_issue
+from agent_common import red_state
+from agent_common.preflight_checks import TEST_PHASE_SUBJECT_RE
 from agent_common.project_conventions import looks_like_test_file
 
 UPDATES_PHASE = "Test updates found during implementation"
-SETUP_ONLY_HEADER = "No red state (setup-only)"
+SETUP_ONLY_DECLARATION = "No red state (setup-only)"
 _TASK_ID_RE = re.compile(r"\bT(\d{3,})\b")
 _NOTE_RE = re.compile(r"^-\s+`?([^\s`:()]+\.[A-Za-z0-9]+)`?(?:\s*\([^)]*\))?\s*:\s*(.*)$")
 _REASON_CHARS = 200
@@ -117,11 +118,18 @@ def add_update_tasks(tasks: str, files: dict[str, list[str]]) -> tuple[str, list
     return text + "\n".join(lines) + "\n", added
 
 
-def update_problems(spec_dir: Path, since: str, added: list[tuple[str, str]]) -> list[str]:
+def update_problems(
+    spec_dir: Path,
+    since: str,
+    base: str,
+    added: list[tuple[str, str]],
+    log: Callable[[str], None],
+) -> list[str]:
     """What keeps the test agent's update from settling the stop: work left
     uncommitted, a commit since `since` that isn't a test-phase commit or
-    touches more than tests and specs/, an added task left unchecked, or a
-    missing or unconvincing red-state capture."""
+    touches more than tests and specs/, an added task left unchecked, or an
+    updated test that passes against the code from before the implementation
+    (base) without declaring itself setup-only."""
     problems = [
         f"left uncommitted: {line[3:]}"
         for line in _git("status", "--porcelain").splitlines()
@@ -138,9 +146,10 @@ def update_problems(spec_dir: Path, since: str, added: list[tuple[str, str]]) ->
     for task_id, _ in added:
         if not re.search(rf"(?m)^\s*- \[[xX]\] {task_id}\b", tasks):
             problems.append(f"{task_id} is not checked in tasks.md")
-        red = spec_dir / "test-results" / f"{task_id}-red.txt"
-        if not red.exists():
-            problems.append(f"{task_id}: no test-results/{red.name}")
-        elif issue := red_state_issue(red.read_text(encoding="utf-8", errors="replace")):
-            problems.append(f"{task_id}: test-results/{red.name}: {issue}")
-    return problems
+    if problems:
+        return problems
+    with start_commit_source(base):
+        result = red_state.check([task_id for task_id, _ in added], since, log)
+    if result.environment_failure:
+        return [f"the test run failed on its environment: {result.environment_failure}"]
+    return result.problems

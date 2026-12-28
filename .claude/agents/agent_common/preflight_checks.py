@@ -12,11 +12,6 @@ gate on them directly:
   critic-prompt context (ch_2_tasks_critic.py's task_format_analysis) — an
   LLM had to notice and report it as a violation every time. Recurred across
   5+ features.
-- Red-state artifact validity (§TQ2): a `*-red.txt` capture that shows an
-  infrastructure failure (connection refused, service unreachable, "no
-  tests found") rather than a genuine failing assertion doesn't prove the
-  test would fail without the implementation. Recurred across 5+ features,
-  including one case where an all-green run was mislabeled as red-state.
 - Commit hygiene: an oversized diff (accidental binary, core dump, build
   artifact) is cheap to catch mechanically. One feature committed a 4.5GB
   core dump that a critic only caught after the fact.
@@ -424,98 +419,6 @@ def unchecked_task_lines(
     ]
 
 
-# Signatures that mean the test run never reached a real assertion — the
-# test environment failed, not the test. These must never be accepted as a
-# genuine red-state capture. Compiled case-insensitive since tooling casing
-# varies (ECONNREFUSED vs econnrefused in some runners' JSON output).
-_INFRA_FAILURE_PATTERNS = [
-    re.compile(p, re.IGNORECASE)
-    for p in (
-        r"ECONNREFUSED",
-        r"ENOTFOUND",
-        r"ETIMEDOUT",
-        r"connection refused",
-        r"could not connect",
-        r"cannot connect",
-        r"no tests found",
-        r"no test files found",
-        r"0 tests? (?:ran|passed|failed)",
-    )
-]
-
-# A genuine red-state capture contains evidence the test actually ran and
-# asserted something, or failed to resolve the not-yet-implemented target —
-# both are legitimate TDD red states.
-_GENUINE_FAILURE_PATTERNS = [
-    re.compile(p, re.IGNORECASE)
-    for p in (
-        r"assertionerror",
-        r"expect(?:ed)?[\s\S]{0,120}(?:to\s*(?:be|equal|contain)|received)",
-        r"cannot find module",
-        r"module not found",
-        r"is not a function",
-        r"is not defined",
-        r"\d+ (?:failed|failing)",
-    )
-]
-
-
-# An artifact that declares this records a deliberately PASSING run of a
-# no-regression test (a constitution "regression-guard exception"). Every
-# artifact the check rejected in specs/087, 016 and 017 was one, which cost two
-# wasted kickback sessions each; whether the exception is justified is the
-# test critic's call, not a pattern match's.
-# A test update that fixes setup only (a helper, a type error), with no
-# assertion changed, has nothing to fail first: agent_common/test_updates.py.
-_REGRESSION_GUARD_RE = re.compile(r"(?i)regression[- ]guard exception|no red state \(setup-only\)")
-_REGRESSION_GUARD_HEADER_CHARS = 2000
-
-
-def red_state_issue(artifact_text: str) -> str | None:
-    """Return a description of why this red-state artifact is invalid, or
-    None if it looks like a genuine failing-assertion/module-not-found
-    capture, or a declared regression-guard capture that ran. Checked in this
-    order: an infra-failure signature with no accompanying genuine-failure
-    signature is rejected outright; an artifact with neither signature (e.g. a
-    clean pass, or empty output) is rejected as inconclusive unless its header
-    declares a regression-guard exception."""
-    has_infra = any(p.search(artifact_text) for p in _INFRA_FAILURE_PATTERNS)
-    has_genuine = any(p.search(artifact_text) for p in _GENUINE_FAILURE_PATTERNS)
-    declares_guard = bool(
-        _REGRESSION_GUARD_RE.search(artifact_text[:_REGRESSION_GUARD_HEADER_CHARS])
-    )
-
-    if has_infra and not has_genuine:
-        return (
-            "artifact shows an infrastructure failure (e.g. connection refused, "
-            "service unreachable, no tests found) with no genuine assertion "
-            "failure — the test environment did not run, not the test"
-        )
-    if not has_infra and not has_genuine and not declares_guard:
-        return (
-            "artifact shows neither an infrastructure-failure signature nor a "
-            "genuine assertion/module-not-found failure signature — cannot "
-            "confirm this is a real red state (it may be a passing run "
-            "mislabeled as red-state, or empty output)"
-        )
-    return None
-
-
-def validate_red_state_artifacts(test_results_dir: Path) -> dict[str, str]:
-    """Check every *-red.txt artifact under test_results_dir. Returns a dict
-    of {filename: issue_description} for artifacts that fail validation.
-    Empty dict means all artifacts are valid (or none exist to check)."""
-    issues: dict[str, str] = {}
-    if not test_results_dir.exists():
-        return issues
-    for artifact in sorted(test_results_dir.glob("*-red.txt")):
-        text = artifact.read_text(encoding="utf-8", errors="replace")
-        issue = red_state_issue(text)
-        if issue:
-            issues[artifact.name] = issue
-    return issues
-
-
 DEFAULT_MAX_FILE_BYTES = 5 * 1024 * 1024
 
 
@@ -638,8 +541,8 @@ def test_case_edits(base: str) -> dict[str, list[str]]:
 
 # Failures of the machine CI runs on, not of the code: a database that isn't
 # up, a full disk. 10 of the 16 features whose ch-4 CI failed matched one, and
-# each went to the code-fix agent anyway. Narrower than _INFRA_FAILURE_PATTERNS:
-# a CI run's ENOTFOUND or timeout is as often the code's fault.
+# each went to the code-fix agent anyway. A CI run's ENOTFOUND or timeout is
+# left out: it is as often the code's fault.
 _CI_ENVIRONMENT_PATTERNS = [
     re.compile(p, re.IGNORECASE)
     for p in (

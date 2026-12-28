@@ -135,7 +135,9 @@ Review the dependency-ordered list of `[TEST]` / `[IMPL]` task pairs in `specs/N
 
 ### Step 4 — Review the tests
 
-Review the failing test files. Then:
+Review the failing test files. `/ch-3-test-auto` has already run the project's test commands
+(constitution CI Requirements) and confirmed each `[TEST]` task's committed test files fail;
+nothing about that run is committed. Then:
 
 ```
 /ch-4-implement-auto     # or /speckit-implement
@@ -150,10 +152,10 @@ critic iterations, when:
   case it edited anyway is detected from git). The stage then makes the updates itself: it adds
   a `[TEST]` task per affected file under "Test updates found during implementation", undoes
   the implementation's own edits to those files, and has the test agent redo each update as a
-  test-phase commit (subject `test: ...`). The red output is captured against the code from
+  test-phase commit (subject `test: ...`). Its red state is checked against the code from
   before the implementation, which `.claude/agents/run_against_start.py <start-commit> --
   <command>` puts in place while the command runs; a setup-only fix with no assertion changed
-  is declared as such instead. A review then checks no assertion was weakened beyond what the
+  says so in its commit message instead. A review then checks no assertion was weakened beyond what the
   spec requires. It stops for you only if a check fails, or after two such passes in a stage;
   then finish the update by hand the same way, delete that file, and re-run.
 - **CI failed on its environment, not the code**, for example a database refusing connections
@@ -242,7 +244,7 @@ Everything else that's cheap to change later, the pipeline decides for itself ra
 | `/ch-0-spec-auto` | (none — reviews an existing spec.md) | spec critic |
 | `/ch-1-plan-auto` | `/speckit-plan` | plan critic (now also checks `docs/` consistency) → plan-architecture-review |
 | `/ch-2-tasks-auto` | `/speckit-tasks` | tasks critic |
-| `/ch-3-test-auto` | `/ch-3-test` | test critic → test-quality-review |
+| `/ch-3-test-auto` | `/ch-3-test` | red-state check (runs the tests; each task's must fail) → test critic → test-quality-review |
 | `/ch-4-implement-auto` | `/speckit-implement` | implement critic → implement-quality-review |
 | `/ch-5-docs-auto` | (none — docs has no plain-generation counterpart) | docs critic |
 | `/ch-6-validate-auto` | (none — opt-in; drives a recorded browser on the deployed preview) | deterministic report check; FAIL/BLOCKED escalates, manual checks are listed |
@@ -339,7 +341,7 @@ Disabling `test` has one real consequence beyond skipping `/ch-3-test-auto`: the
 agent stops pairing `[IMPL]` tasks with `[TEST]` tasks (plain `[IMPL]`-only tasks
 instead), and `/ch-4-implement-auto`'s test-gate preflight check (constitution §19) is
 skipped — implementation proceeds directly from tasks.md without a prior red-state
-artifact. Set the toggle *before* generating `tasks.md` for a given feature; flipping it
+check. Set the toggle *before* generating `tasks.md` for a given feature; flipping it
 mid-feature, after `[TEST]` tasks already exist, leaves them permanently unchecked.
 
 Disabling `spec` makes `ch_0_spec_auto.py` a no-op, so `/ch-specify` and the pipeline skip
@@ -510,8 +512,8 @@ before any generation.
 `max_prompt_tokens` (any provider; per entry or top level) caps a critic's
 prompt. The default is `num_ctx`/`max_ctx` if set, otherwise 100000. When a
 test-stage critic's prompt would exceed the cap, the harness drops
-non-essential context first: red-state output is reduced to its tail, then
-the assertion summaries go, then architecture.md. The test files under review
+non-essential context first: the assertion summaries go, then
+architecture.md. The test files under review
 are never dropped. Give each multi-critic phase at least one large-context
 model so a gate keeps a working critic on a very large feature. A
 context-overflow response from a hosted API is reported as such and is not
@@ -934,8 +936,8 @@ With `fix_rounds` set to N, a FAIL verdict doesn't go straight to a human. While
 ch-6's draft, a fix agent gets the FAIL entries, their evidence, the spec and the plan, and works in
 a fixed order: it writes its diagnosis of each FAIL to `validation/<sha12>/fix-diagnosis.md` before
 changing code, along with every other call site that shares the root cause, each marked as fixed
-here or deferred. Next comes a test that reproduces the bug and fails (saved as
-`test-results/<id>-validation-red.txt`), then the fix, committing each step. The diagnosis is
+here or deferred. Next comes a test that reproduces the bug and fails, then the fix,
+committing each step. The diagnosis is
 posted on the PR, and the stage validates the new commit, re-running only what didn't pass. It
 escalates as usual when the agent commits nothing (a FAIL that isn't a code bug, such as a spec
 in question, is left for a human), after N rounds, or once the PR is marked ready for review. It

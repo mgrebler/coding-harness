@@ -208,6 +208,9 @@ specs/*/usage-claude.jsonl
 # Per-feature record of hosted critics whose endpoint stopped answering
 specs/*/.critic-health.json
 
+# The commit ch-3's red-state check last passed at, so a resume skips re-running the tests
+specs/*/ch-3-red-state-verified
+
 # ch-6-validate output: recordings, traces, the session file, and its
 # per-commit marker/escalation — local evidence, never committed (a commit
 # would move HEAD off the deploy that was just validated)

@@ -86,41 +86,16 @@ def _annotate_test_files(file_section: str) -> str:
     return "".join(out)
 
 
-def read_test_results(spec_dir: Path, tail_lines: int | None = None) -> str:
-    results_dir = spec_dir / "test-results"
-    if not results_dir.exists():
-        return "(no test-results directory — red-state artifacts missing)"
-    files = sorted(results_dir.glob("*-red.txt"))
-    if not files:
-        return "(test-results directory exists but no *-red.txt artifacts found)"
-    parts = []
-    for f in files:
-        try:
-            text = f.read_text(encoding="utf-8")
-            if tail_lines is not None:
-                lines = text.splitlines()
-                if len(lines) > tail_lines:
-                    text = f"(first {len(lines) - tail_lines} lines omitted)\n" + "\n".join(
-                        lines[-tail_lines:]
-                    )
-            parts.append(f"--- {f.name} ---\n{text}")
-        except Exception:
-            parts.append(f"--- {f.name} --- (could not read)")
-    return "\n\n".join(parts)
-
-
 def build_test_critic_prompt(
     constitution: str,
     spec: str,
     plan: str,
     tasks: str,
     test_principles: str,
-    feature: str,
     iteration: int,
     violations_block: str = "",
     architecture: str | None = None,
     changed_files_section: str | None = None,
-    test_results: str | None = None,
     output_instructions: str = "",
 ) -> str:
     """
@@ -129,10 +104,6 @@ def build_test_critic_prompt(
     changed_files_section:
       None  → include git diff instructions (Claude path; agent reads files with tools)
       str   → embed pre-fetched content (local LLM path)
-
-    test_results:
-      None  → not embedded (Claude path reads them with tools)
-      str   → embed content (local LLM path)
 
     architecture:
       None  → not embedded
@@ -150,17 +121,11 @@ def build_test_critic_prompt(
             "`git diff main...HEAD --name-only`, to identify all changed files\n"
             "2. Filter to test files only, per the 'Test file location' bullets under constitution §5 (Test-Driven Development)\n"
             "3. Read each changed test file in full\n"
-            f"4. Read all files under specs/{feature}/test-results/ (red-output artifacts)\n"
-            "5. Do NOT read implementation files — none should exist yet\n"
-            "6. Validate against every rule below"
+            "4. Do NOT read implementation files — none should exist yet\n"
+            "5. Validate against every rule below"
         )
     else:
-        test_results_block = (
-            f"\n--- RED-STATE ARTIFACTS (specs/{feature}/test-results/) ---\n{test_results or '(none)'}"
-            if test_results is not None
-            else ""
-        )
-        file_input = f"--- CHANGED TEST FILES (changed files relative to base branch, test paths only) ---\n{changed_files_section}{test_results_block}"
+        file_input = f"--- CHANGED TEST FILES (changed files relative to base branch, test paths only) ---\n{changed_files_section}"
 
     tail = (
         "- status is FAIL if any violation is BLOCKING\n"
@@ -194,8 +159,9 @@ section number referenced above/below may not match — locate the section by he
 
 {file_input}
 
-Validate against ONLY the harness rules (§TQ1-§TQ6) and the embedded CONSTITUTION and
-TEST PRINCIPLES documents above. Constitution and Test Principles are the authoritative source
+Validate against ONLY the harness rules (§TQ1, §TQ3-§TQ6) and the embedded CONSTITUTION and
+TEST PRINCIPLES documents above. Whether each [TEST] task's tests fail before implementation
+(red state) is checked by running them, not by this review — do not check it here. Constitution and Test Principles are the authoritative source
 for all project-specific test constraints. Test quality concerns (assertion quality, test
 naming, CI-only-directive readiness) are validated separately by the Test Quality Review agent
 — do not check for them here.
@@ -203,7 +169,6 @@ naming, CI-only-directive readiness) are validated separately by the Test Qualit
 Harness process checks:
 
 §TQ1 Task Traceability [BLOCKING]: every changed test file corresponds to a [TEST] task in tasks.md; no test file added without a matching [TEST] task entry
-§TQ2 Red State Confirmed [BLOCKING]: a test-results/<TASKID>-red.txt artifact exists for every completed [TEST] task; artifact shows tests failing with assertion errors (e.g. "AssertionError: expected 404 to be 200") or module-not-found errors — an "AssertionError" line in the artifact IS a meaningful failure and PASSES §TQ2. §TQ2 fails when: (a) the artifact file is missing, (b) the artifact shows zero failing tests, (c) every failure is a syntax error in the test file itself, OR (d) the artifact shows only an infrastructure/environment failure — e.g. ECONNREFUSED, ENOTFOUND, ETIMEDOUT, "connection refused", "could not connect", "no tests found" — with no accompanying genuine assertion or module-not-found failure. Case (d) means the test environment didn't run, not that the test failed for the right reason — do not accept it as red-state confirmation even though it technically shows a failure.
 §TQ3 Spec Coverage [BLOCKING]: every SUCCESS CRITERION (SC-NNN line) in spec.md must have at least one corresponding assertion in the test file. If the spec contains no SC-NNN lines, every FUNCTIONAL REQUIREMENT (FR-NNN line) must have at least one corresponding assertion instead. Use the "Assertions in this file (pre-extracted for §TQ3 lookup)" list to check coverage — if a matching assertion appears in the list the requirement is covered. Notes: `expect(res.ok).toBe(true)` satisfies any SC/FR requiring a 2xx or "success" response; `.toContain('application/json')` on a header value IS a value assertion (it checks the header CONTAINS that string, not just that the header exists).
 §TQ4 No Implementation Code [BLOCKING]: asserting response status, headers, and body with expect() calls IS correct test code and is NEVER a violation — `expect(res.status).toBe(200)`, `expect(body).toEqual({...})`, `expect(res.headers.get(...)).toContain(...)`, `expect(res.ok).toBe(true)` are ALL normal test assertions. A violation is ONLY when the test file directly contains real implementation logic: raw database queries or client instantiation, route/handler setup, or service class instantiation of the kind the constitution's stack forbids outside implementation code. IMPORTANT: code in plan.md, tasks.md, or other context documents is NOT in the test file — only check lines in the "CHANGED TEST FILES" section above.
 §TQ5 Test Isolation [BLOCKING]: no shared mutable state between test cases (e.g. a module-level variable mutated by one test and read by another); if a test creates database records, external files, or other stateful artifacts, cleanup/teardown (afterEach, afterAll, or equivalent) must be present; tests must not depend on execution order to pass — cite the specific test block if a violation is found.
@@ -246,17 +211,16 @@ Rules:
 def main():
     def _build(spec_dir: Path, iteration: int, reduction: int = 0) -> str:
         """reduction drops context in order of how little the review needs it:
-        1 tails each red-state artifact, 2 drops the pre-extracted assertion
-        lists (a duplicate of the file content), 3 drops architecture.md, 4 shows
-        test files that already existed on main as their diff. Changed test
+        1 drops the pre-extracted assertion lists (a duplicate of the file
+        content), 2 drops architecture.md, 3 shows test files that already
+        existed on main as their diff. Changed test
         content itself is never dropped."""
-        feature = spec_dir.name
         constitution, spec, plan, tasks = read_feature_files(
             "ch-3-test-critic", spec_dir, "spec.md", "plan.md", "tasks.md"
         )
         architecture = (
             read_memory("architecture")
-            if reduction < 3
+            if reduction < 2
             else "(omitted to fit the model's context budget)"
         )
         test_principles = read_memory("test-principles")
@@ -266,11 +230,10 @@ def main():
             changed_files,
             resolve_test_dirs(),
             extra_match=looks_like_test_file,
-            diff_only=reduction >= 4,
+            diff_only=reduction >= 3,
         )
-        if reduction < 2:
+        if reduction < 1:
             changed_test_files = _annotate_test_files(changed_test_files)
-        test_results = read_test_results(spec_dir, tail_lines=40 if reduction >= 1 else None)
 
         return build_test_critic_prompt(
             constitution,
@@ -278,14 +241,12 @@ def main():
             plan,
             tasks,
             test_principles,
-            feature,
             iteration,
             architecture=architecture,
             changed_files_section=changed_test_files,
-            test_results=test_results,
         )
 
-    run_local_critic_cli("test", CRITIC_RESULT_PREFIX, _build, max_reduction=4)
+    run_local_critic_cli("test", CRITIC_RESULT_PREFIX, _build, max_reduction=3)
 
 
 if __name__ == "__main__":

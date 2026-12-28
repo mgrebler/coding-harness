@@ -179,3 +179,42 @@ class TestUndeliverableTestTasks(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(mock_run.await_count, 1)
             self.assertEqual(exit_info.exception.code, test_auto.HUMAN_ACTION_EXIT_CODE)
+
+
+class TestRedStateGate(unittest.IsolatedAsyncioTestCase):
+    """The orchestrator runs the tests instead of trusting a committed
+    test-results/<TASKID>-red.txt the agent wrote itself."""
+
+    async def _gate(self, spec_dir: Path, checks: list[list[str]]):
+        with (
+            patch.object(test_auto, "_check_red_state", side_effect=checks) as check,
+            patch.object(test_auto.local_agent_loop, "run_generation", new=AsyncMock()) as agent,
+        ):
+            await test_auto._run_red_state_gate(
+                "f", spec_dir, "constitution", "spec", "plan", "principles"
+            )
+        return check, agent
+
+    async def test_a_task_whose_tests_pass_is_kicked_back_until_it_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            spec_dir = Path(d)
+            _write_tasks(spec_dir, "- [x] T001 [TEST] write it\n")
+            check, agent = await self._gate(spec_dir, [["T001: no test file failed"], []])
+            self.assertEqual(check.call_count, 2)
+            self.assertIn("T001: no test file failed", agent.call_args.kwargs["user_prompt"])
+
+    async def test_stops_after_two_kickbacks(self):
+        with tempfile.TemporaryDirectory() as d:
+            spec_dir = Path(d)
+            _write_tasks(spec_dir, "- [x] T001 [TEST] write it\n")
+            with self.assertRaises(SystemExit) as exit_info:
+                await self._gate(spec_dir, [["T001: x"]] * 3)
+            self.assertEqual(exit_info.exception.code, 1)
+
+    async def test_skipped_when_already_confirmed_and_no_test_changed(self):
+        with tempfile.TemporaryDirectory() as d:
+            spec_dir = Path(d)
+            with patch.object(test_auto, "_red_state_current", return_value=True):
+                check, agent = await self._gate(spec_dir, [])
+            check.assert_not_called()
+            agent.assert_not_called()
