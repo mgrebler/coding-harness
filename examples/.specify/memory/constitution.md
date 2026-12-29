@@ -303,8 +303,8 @@ The following are out of scope for v1 but the architecture must not make them im
 | Specify Agent | Produce `spec.md` from constitution + product context + human intent. When invoked via `/ch-specify` (or `/ch-specify-from-issue`, which delegates through it), also read the existing `docs/` tree (if present) to distinguish new capability from a change to already-documented behaviour (§21). Plain `/speckit-specify` does not perform this read. No plan or code. |
 | Plan Agent | Read `architecture.md` and `architecture-principles.md`, produce `plan.md`, `research.md`, `data-model.md`, `contracts/`, and proposed `architecture.md` additions from approved `spec.md`. `plan.md` is additionally validated against the existing `docs/` tree (if present) for consistency with already-documented behaviour the spec did not flag as changing (§21). No code. |
 | Tasks Agent | Produce `tasks.md` from approved `plan.md` and supporting docs. No code. |
-| Test Agent | Read `test-principles.md`. Write failing test(s) for assigned [TEST] tasks. Confirm red state. Record failing output. No implementation code. No modification of the source directories declared in §5. |
-| Implementation Agent | Read `code-quality-principles.md`. Load red-output artifact from paired [TEST] task. Write implementation to pass failing tests. Refactor under green. No new test files. No adding or modifying test cases. Modifying test setup (mocks, fixtures, helpers, `setup.ts`) is permitted when the implementation requires additional test infrastructure not established during the test phase. No spec, plan, or architecture changes. |
+| Test Agent | Read `test-principles.md`. Write failing test(s) for assigned [TEST] tasks. Confirm red state. Commit each task as `test: <TASKID> ...`. No implementation code. No modification of the source directories declared in §5. |
+| Implementation Agent | Read `code-quality-principles.md`. Run the paired [TEST] task's failing tests. Write implementation to pass them. Refactor under green. No new test files. No adding or modifying test cases. Modifying test setup (mocks, fixtures, helpers, `setup.ts`) is permitted when the implementation requires additional test infrastructure not established during the test phase. No spec, plan, or architecture changes. |
 | Verification Agent | Validate this feature on a deployed, non-production preview (§22, when enabled): drive a browser through every acceptance scenario, success criterion and quickstart section, record each, and report a per-scenario verdict with evidence. No fixes, no commits, no Bash. Its orchestrator — never the agent — may push the feature branch (never forced), open a draft PR against `main`, and post the report as a PR comment; it never merges or marks the PR ready for review. |
 | Refactor Agent | Structural cleanup and drift correction only. Read `architecture.md` and report drift. No new behaviour, no contract changes, no self-directed architectural corrections. |
 | Documentation Agent | Read `documentation-principles.md`. Read the existing `docs/` tree (if present), this feature's `spec.md`/`plan.md`/`tasks.md`, and the shipped diff. Merge this feature's shipped behaviour into `docs/` — add or revise files in the correct Diátaxis category, remove or rewrite obsolete ones. No code, spec, plan, or task changes. |
@@ -340,10 +340,10 @@ phase. It does not forbid a fix agent, acting on a critic or code-quality-review
 after implementation, from adding a regression test to pin down the bug being fixed — this
 is a sanctioned exception, not a violation, provided the fix agent follows the same
 red-green discipline as the test phase: write the test, run it and confirm it fails for the
-expected reason, save the failing output the same way the test phase does
-(`test-results/<id>-red.txt`), then apply the code fix and confirm the test goes green.
+expected reason, commit it on its own, then apply the code fix and confirm the test goes
+green.
 State in the commit message that this is a sanctioned regression-test-during-fix. A fix
-agent that adds a test without first confirming and recording its red state has still
+agent that adds a test without first confirming its red state has still
 violated this constitution.
 
 ---
@@ -356,7 +356,7 @@ paired [TEST] task. When the test stage is enabled (the default), an [IMPL] task
 BLOCKED until ALL of the following are true for its paired [TEST] task:
 
 1. The [TEST] task is marked `[x]` in `tasks.md`.
-2. A red-output artifact exists at `specs/$FEATURE/test-results/<TASKID>-red.txt`, containing a meaningful assertion or "not found" failure — not a compile/syntax error in the test file itself.
+2. Its tests are committed as `test: <TASKID> ...` and the harness's red-state check — which runs the CI test commands in §12 — confirmed they fail with a meaningful assertion or "not found" failure, not a compile/syntax error in the test file itself.
 3. `specs/$FEATURE/ch-3-test-critic-result-*.json` exists with `"status": "PASS"`.
 
 The quality bar for test files is defined in `.specify/memory/test-principles.md`. This is the same relationship that `code-quality-principles.md` has to the code-quality gate.

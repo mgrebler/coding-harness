@@ -1,6 +1,7 @@
 """Unit tests for agent_common/test_updates.py: running a command against the
-implementation stage's start-commit source, and the tasks it adds for test
-updates. Real git repos in temp dirs; no LLM calls."""
+implementation stage's start-commit source, the tasks it adds for test
+updates, and the checks on the agent's updates. Real git repos in temp dirs;
+no LLM calls."""
 
 import os
 import subprocess
@@ -8,9 +9,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / ".claude/agents"))
-from agent_common import test_updates
+from agent_common import red_state, test_updates
 
 AGENTS = Path(__file__).parent.parent.parent / ".claude/agents"
 
@@ -105,34 +107,48 @@ class TestRunAgainstStartCli(_RepoCase):
         self.assert_head_source()
 
 
+# A stand-in test command: the updated test fails while the start commit's
+# source (VALUE = 1) is in place, and passes on the implementation's.
+_RED_ON_START = (
+    "import sys\n"
+    "if 'VALUE = 1' in open('src/app.py').read():\n"
+    "    print('FAILED tests/test_app.py::test_value - assert 1 == 2'); sys.exit(1)\n"
+    "print('tests/test_app.py .  [100%]')\n"
+)
+_ALWAYS_GREEN = "print('tests/test_app.py .  [100%]')"
+
+
 class TestUpdateProblems(_RepoCase):
     def setUp(self):
         super().setUp()
         self.spec_dir = Path("specs/001-x")
         self.since = _git("rev-parse", "HEAD").strip()
+        self.command = _RED_ON_START
 
-    def _update(self, subject="test: T003 update app test", extra=None, red="1 failed"):
+    def _update(self, subject="test: T003 update app test", extra=None, body=""):
         Path("tests/test_app.py").write_text("newer test\n")
         (self.spec_dir / "tasks.md").write_text("- [x] T003 [TEST] Update `tests/test_app.py`\n")
-        (self.spec_dir / "test-results").mkdir(exist_ok=True)
-        (self.spec_dir / "test-results/T003-red.txt").write_text(f"Tests {red}\n")
         if extra:
             Path(extra).write_text("changed\n")
         _git("add", "-A")
-        _git("commit", "-qm", subject)
+        _git("commit", "-qm", subject, *(["-m", body] if body else []))
 
     def _problems(self):
-        return test_updates.update_problems(self.spec_dir, self.since, [("T003", "x")])
+        commands = [("Unit tests", [sys.executable, "-c", self.command])]
+        with patch.object(red_state, "resolve_ci_commands", return_value=commands):
+            return test_updates.update_problems(
+                self.spec_dir, self.since, self.base, [("T003", "x")], lambda _: None
+            )
 
-    def test_a_test_phase_commit_with_red_output_is_fine(self):
+    def test_an_update_that_fails_on_the_start_source_is_fine(self):
         self._update()
         self.assertEqual(self._problems(), [])
+        self.assert_head_source()
 
     def test_each_shortfall_is_reported(self):
         cases = (
             ({"subject": "fix: T003 update"}, "not a test-phase commit"),
             ({"extra": "src/app.py"}, "changed a non-test file"),
-            ({"red": "4 passed"}, "T003-red.txt"),
         )
         for kwargs, problem in cases:
             with self.subTest(**kwargs):
@@ -140,12 +156,22 @@ class TestUpdateProblems(_RepoCase):
                 self._update(**kwargs)
                 self.assertTrue(any(problem in p for p in self._problems()), self._problems())
 
-    def test_unchecked_task_missing_red_and_uncommitted_work(self):
+    def test_an_update_that_passes_on_the_start_source_is_reported(self):
+        self.command = _ALWAYS_GREEN
+        self._update()
+        problems = self._problems()
+        self.assertTrue(any("passed: tests/test_app.py" in p for p in problems), problems)
+
+    def test_a_declared_setup_only_update_needs_no_failure(self):
+        self.command = _ALWAYS_GREEN
+        self._update(body=f"{test_updates.SETUP_ONLY_DECLARATION}: the helper was misspelt")
+        self.assertEqual(self._problems(), [])
+
+    def test_unchecked_task_and_uncommitted_work(self):
         (self.spec_dir / "tasks.md").write_text("- [ ] T003 [TEST] Update\n")
         Path("tests/test_app.py").write_text("half done\n")
         problems = self._problems()
         self.assertTrue(any("T003 is not checked" in p for p in problems), problems)
-        self.assertTrue(any("no test-results/T003-red.txt" in p for p in problems), problems)
         self.assertTrue(any("uncommitted" in p for p in problems), problems)
 
 

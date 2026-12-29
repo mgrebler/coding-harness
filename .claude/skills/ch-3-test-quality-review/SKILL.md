@@ -69,7 +69,7 @@ You must produce a final status of either:
 
 A FAIL result blocks implementation until issues are resolved.
 
-You do not validate task traceability, red-state confirmation, spec coverage, implementation
+You do not validate task traceability, red state, spec coverage, implementation
 leakage, test isolation, or stack compliance — that is handled by the Test Critic
 (`/ch-3-test-critic`), which runs before this review.
 
@@ -341,7 +341,7 @@ Prefer tests that:
 # Scope Limits
 
 This skill does not:
-- Validate task traceability, red-state confirmation, spec coverage, implementation leakage,
+- Validate task traceability, red state, spec coverage, implementation leakage,
   test isolation, or stack compliance — use `/ch-3-test-critic` for that
 - Write, edit, or fix any test file
 - Read implementation files (`backend/src/`, `frontend/src/`) — none should exist yet

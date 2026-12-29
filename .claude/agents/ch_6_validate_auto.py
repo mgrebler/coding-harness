@@ -2038,8 +2038,7 @@ browser or by a probe. You fix real bugs, in this order and no other:
    evidence that shows it, or why it isn't a code bug. Then search for other call sites that
    share the root cause, and list each in the diagnosis as fixed here or deferred (with why).
 2. Failing test. Write a test that reproduces the bug and fails for that reason against the
-   current code. Run it, save the failing output to
-   specs/{feature}/test-results/<scenario id>-validation-red.txt, and commit both.
+   current code. Run it, confirm it fails, and commit it on its own.
 3. Fix. Make the minimum change that makes it pass, at the failing site and at every other
    call site the diagnosis lists as fixed here; run it and the project's typecheck
    (constitution, CI Requirements), and commit.

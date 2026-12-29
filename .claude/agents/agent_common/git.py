@@ -143,6 +143,11 @@ def branch_changes(*args: str) -> str:
     return result.stdout
 
 
+def branch_base() -> str:
+    """The commit this branch forked from main."""
+    return _merge_base(resolve_base_ref())
+
+
 def _merge_base(base_ref: str) -> str:
     result = subprocess.run(["git", "merge-base", base_ref, "HEAD"], capture_output=True, text=True)
     return result.stdout.strip() or base_ref

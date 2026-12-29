@@ -1,6 +1,6 @@
 ---
 name: ch-3-test-critic
-description: Validates test files written during the test phase against test-principles.md, spec.md, and constitution.md. Checks task traceability, red-state confirmation, spec coverage, implementation leakage, test isolation, and stack compliance. Returns structured pass/fail output. Use after completing the test phase to gate entry into the test quality review.
+description: Validates test files written during the test phase against test-principles.md, spec.md, and constitution.md. Checks task traceability, spec coverage, implementation leakage, test isolation, and stack compliance. Returns structured pass/fail output. Use after completing the test phase to gate entry into the test quality review.
 user-invocable: true
 ---
 
@@ -45,9 +45,8 @@ Filter results to test files only, using the "Test file location" bullets under 
 
 Read each changed test file in full. Do NOT read implementation files — none should exist at this stage.
 
-### Step 3 — Read red-output artifacts
-
-Read all files under `$SPEC_DIR/test-results/` (if directory exists). Each file is named `<TASKID>-red.txt` and contains the failing test output captured during the test phase.
+Whether each [TEST] task's tests fail before implementation (red state) is not part of this
+review: `/ch-3-test-auto` checks it by running the project's tests.
 
 ---
 
@@ -60,16 +59,6 @@ Check each rule in order. Every rule must appear in the output as either a viola
 - No test file is added or modified that is not referenced in any [TEST] task entry
 - If a test file corresponds to a completed [x] [TEST] task, traceability is satisfied
 - Spec documents in `specs/` are excluded from this check
-
-### §TQ2 — Red State Confirmed [BLOCKING]
-- A `test-results/<TASKID>-red.txt` artifact must exist for every [TEST] task that is marked [x]
-- The artifact content must show a meaningful failure: an assertion failure (`Expected X, received Y`),
-  a "not found" / "not implemented" error, or a similar runtime failure indicating the code under
-  test does not yet exist
-- A compile/syntax error in the test file itself is NOT an acceptable red state — it indicates
-  a broken test, not a failing one
-- If a test-results directory does not exist or is empty, this is a BLOCKING violation for every
-  completed [TEST] task
 
 ### §TQ3 — Spec Coverage [BLOCKING]
 - Test assertions must correspond to the acceptance criteria in `spec.md` for the behaviour

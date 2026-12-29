@@ -43,10 +43,6 @@ def _setup_tmpdir(test_fixture: Path) -> Path:
     shutil.copy(FIXTURES / "good" / "plan.md", spec_dir / "plan.md")
     shutil.copy(FIXTURES / "good" / "tasks.md", spec_dir / "tasks.md")
 
-    results_dir = spec_dir / "test-results"
-    results_dir.mkdir()
-    shutil.copy(FIXTURES / "good" / "test-results" / "T001-red.txt", results_dir / "T001-red.txt")
-
     (tmpdir / ".specify" / "pipeline.json").write_text(json.dumps(LOCAL_LLM_CONFIG))
 
     setup_git_repo(

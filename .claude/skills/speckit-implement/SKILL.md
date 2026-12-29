@@ -96,7 +96,6 @@ You **MUST** consider the user input before proceeding (if not empty).
    - **IF EXISTS**: Read contracts/ for API specifications and test requirements
    - **IF EXISTS**: Read research.md for technical decisions and constraints
    - **IF EXISTS**: Read quickstart.md for integration scenarios
-   - **IF EXISTS**: Read `specs/$FEATURE/test-results/` — the red-output artifacts from the test phase, used as context for each [IMPL] task
 
 4. **Project Setup Verification**:
    - **REQUIRED**: Create/verify ignore files based on actual project setup:
@@ -151,8 +150,8 @@ You **MUST** consider the user input before proceeding (if not empty).
 6. Execute implementation following the task plan — **[IMPL] tasks only**:
 
    For each [IMPL] task (lines containing "[IMPL]" and marked "- [ ]"):
-   a. Load the paired [TEST] task's red-output artifact from `specs/$FEATURE/test-results/<PAIRED-TASKID>-red.txt`
-   b. Read the test file(s) already written by the test phase for this task
+   a. Run the test file(s) the paired [TEST] task wrote and read how they fail
+   b. Read those test file(s) in full
    c. Write the minimum implementation code to make the failing tests pass
    d. Run the test suite for the affected files; confirm green
    e. Refactor under green — no behaviour change, tests must remain green

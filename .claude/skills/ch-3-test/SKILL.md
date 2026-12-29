@@ -86,23 +86,26 @@ You **MUST** consider the user input before proceeding (if not empty).
       - ACCEPTABLE failures: assertion failure (`Expected X, received Y`), "not implemented"
         error, "cannot find module/export" error when the code does not yet exist.
       - UNACCEPTABLE failures: syntax errors in the test file, import errors from the test file
-        itself (not from missing implementation). Fix these before recording output.
-      - If a test passes immediately without any implementation, do NOT record it as red.
+        itself (not from missing implementation). Fix these first.
+      - If a test passes immediately without any implementation, do NOT mark the task done.
         Flag the issue: "Test for [task ID] passes without implementation — test may be
         tautological. Review before proceeding."
-   d. Save the failing output to `specs/$FEATURE/test-results/<TASKID>-red.txt`.
-      Create the `test-results/` directory if it does not exist.
-   e. Mark the [TEST] task as `[x]` in tasks.md.
-   f. Report: `[TEST] <TASKID> complete — red output saved to test-results/<TASKID>-red.txt`
+   d. Mark the [TEST] task as `[x]` in tasks.md.
+   e. Commit the test file(s) and tasks.md as `test: <TASKID> write failing tests for <description>`,
+      one commit per task with its id in the subject: `/ch-3-test-auto` re-runs the project's
+      tests and checks each task's committed test files fail. A test the constitution lets pass
+      from the start (a regression-guard exception) says `Regression-guard exception: <why>`
+      in the commit message body.
+   f. Report: `[TEST] <TASKID> complete — failing as expected`
 
 5. Progress tracking:
    - Report progress after each completed [TEST] task.
-   - If a [TEST] task fails with a syntax error (test file itself is broken), fix the syntax and re-run before recording.
-   - Do not proceed to the next task until the current one is recorded red.
-   - **IMPORTANT**: Mark each completed [TEST] task as `[x]` in tasks.md immediately after recording.
+   - If a [TEST] task fails with a syntax error (test file itself is broken), fix the syntax and re-run.
+   - Do not proceed to the next task until the current one fails for the expected reason.
+   - **IMPORTANT**: Mark each completed [TEST] task as `[x]` in tasks.md as soon as it fails as expected.
 
 6. Completion:
-   - Report total [TEST] tasks completed and red-output artifacts written.
+   - Report total [TEST] tasks completed.
    - Print:
      ```
      [ch-3-test] Test phase complete. Next steps:
@@ -123,5 +126,5 @@ You **MUST** consider the user input before proceeding (if not empty).
   tasks untouched.
 - **test-principles.md is mandatory context**: Read it before writing any test. All tests must
   conform to the principles defined there.
-- **Red before recording**: Never record a green test as a red-output artifact. If a test
-  passes without implementation, flag it rather than falsify the artifact.
+- **Red before done**: Never mark a [TEST] task done while its tests pass. If a test passes
+  without implementation, flag it.

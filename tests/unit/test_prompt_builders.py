@@ -177,7 +177,6 @@ class TestTestCriticPrompt(PromptBuilderCommonTests, unittest.TestCase):
             "plan": "PLAN",
             "tasks": "TASKS",
             "test_principles": "PRINCIPLES",
-            "feature": "001-health-endpoint",
             "iteration": 1,
         }
         defaults.update(kwargs)
@@ -192,7 +191,6 @@ class TestTestCriticPrompt(PromptBuilderCommonTests, unittest.TestCase):
     def test_rule_labels_present(self):
         prompt = self._build()
         self.assertIn("§TQ1", prompt)
-        self.assertIn("§TQ2", prompt)
         self.assertIn("§TQ5", prompt)
         self.assertIn("§TQ6", prompt)
 
@@ -205,10 +203,11 @@ class TestTestCriticPrompt(PromptBuilderCommonTests, unittest.TestCase):
     def test_architecture_optional_included_when_provided(self):
         self.assertIn("MY_ARCH", self._build(architecture="MY_ARCH"))
 
-    def test_test_results_embedded_on_local_llm_path(self):
-        prompt = self._build(changed_files_section="MY_FILES", test_results="MY_RESULTS")
-        self.assertIn("MY_RESULTS", prompt)
+    def test_red_state_is_left_to_the_orchestrator(self):
+        prompt = self._build(changed_files_section="MY_FILES")
         self.assertIn("MY_FILES", prompt)
+        self.assertNotIn("test-results", prompt)
+        self.assertNotIn("§TQ2", prompt)
 
 
 class TestImplementCriticPrompt(PromptBuilderCommonTests, unittest.TestCase):
