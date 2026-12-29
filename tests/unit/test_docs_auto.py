@@ -13,6 +13,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / ".claude/agents"))
 import ch_5_docs_auto as docs_auto
 
+from agent_common.preflight_checks import public_docs_violations
+
 
 def _write_spec_files(spec_dir: Path) -> None:
     (spec_dir / "spec.md").write_text("spec", encoding="utf-8")
@@ -83,7 +85,7 @@ class TestDocsCriticBaseline(unittest.TestCase):
     """The critic's regression baseline is docs/ at HEAD, not a copied snapshot."""
 
     def _prompt(self, **kwargs):
-        return docs_auto.build_docs_critic_prompt("c", "p", "s", "pl", "t", 1, **kwargs)
+        return docs_auto.build_docs_critic_prompt("c", "p", "pc", "s", "pl", "t", 1, **kwargs)
 
     def test_claude_path_tells_the_critic_to_diff_against_head(self):
         prompt = self._prompt()
@@ -94,6 +96,65 @@ class TestDocsCriticBaseline(unittest.TestCase):
         prompt = self._prompt(docs_diff="-# Removed section")
         self.assertIn("-# Removed section", prompt)
         self.assertIn("BASELINE DIFF", prompt)
+
+
+class TestPublicDocsContract(unittest.TestCase):
+    """The agent and the critic get the same contract and the same reader."""
+
+    def test_agent_and_critic_prompts_embed_contract_and_product_context(self):
+        agent = docs_auto.docs_agent_definition("c", "p", "Families with kids", "s", "pl", "t")
+        critic = docs_auto.build_docs_critic_prompt(
+            "c", "p", "Families with kids", "s", "pl", "t", 1
+        )
+        for prompt in (agent.prompt, critic):
+            self.assertIn(docs_auto.PUBLIC_DOCS_CONTRACT, prompt)
+            self.assertIn("Families with kids", prompt)
+
+
+class TestPublicDocsViolations(unittest.TestCase):
+    """What a docs site publishing everything outside maintainer/ rejects."""
+
+    def _violations(self, files: dict[str, str]) -> list[str]:
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in files.items():
+                path = Path(d) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            return public_docs_violations(Path(d))
+
+    def test_public_page_linking_into_maintainer_is_flagged(self):
+        violations = self._violations(
+            {"how-to/sign-in.md": "# Sign in\n\nSee [the runbook](../maintainer/auth-ops.md).\n"}
+        )
+        self.assertEqual(len(violations), 1)
+        self.assertIn("docs/how-to/sign-in.md:3", violations[0])
+        self.assertIn("links into maintainer/", violations[0])
+
+    def test_maintainer_text_on_public_page_is_flagged_even_in_code(self):
+        violations = self._violations(
+            {"reference/x.md": "# X\n\n```\ncat docs/maintainer/notes.md\n```\n"}
+        )
+        self.assertEqual(len(violations), 1)
+        self.assertIn("docs/reference/x.md:4", violations[0])
+
+    def test_index_link_lines_pass_but_plain_mentions_do_not(self):
+        violations = self._violations(
+            {
+                "index.md": "# Product\n\n- [Ops](maintainer/ops.md)\n\nInternals live in maintainer/.\n",
+                "maintainer/ops.md": "# Ops\n\nUsers see [sign-in](../how-to/sign-in.md).\n",
+            }
+        )
+        self.assertEqual(len(violations), 1)
+        self.assertIn("docs/index.md:5", violations[0])
+
+    def test_clean_tree_and_missing_docs_have_no_violations(self):
+        self.assertEqual(
+            self._violations(
+                {"reference/x.md": "# X\n\n[Y](y.md) and [site](https://e.com/maintainers)\n"}
+            ),
+            [],
+        )
+        self.assertEqual(public_docs_violations(Path("/nonexistent-docs")), [])
 
 
 class TestRunResumeCommitsOwnOutput(unittest.IsolatedAsyncioTestCase):
