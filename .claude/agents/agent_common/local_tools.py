@@ -150,7 +150,7 @@ def tool_glob(args: dict) -> str:
 
     matches = [m for m in base.glob(pattern) if m.is_file() and not _is_skipped(m.resolve(), root)]
     matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    rel = [str(m.relative_to(root)) for m in matches]
+    rel = [m.relative_to(root).as_posix() for m in matches]
     truncated = len(rel) > MAX_GLOB_RESULTS
     rel = rel[:MAX_GLOB_RESULTS]
     result = "\n".join(rel) if rel else "(no matches)"
@@ -159,7 +159,7 @@ def tool_glob(args: dict) -> str:
     return result
 
 
-def _grep_file(p: Path, rel_path: Path, regex: re.Pattern) -> list[str]:
+def _grep_file(p: Path, rel_path: str, regex: re.Pattern) -> list[str]:
     try:
         text = p.read_text(encoding="utf-8")
     except (UnicodeDecodeError, OSError):
@@ -194,7 +194,7 @@ def tool_grep(args: dict) -> str:
             continue
         if glob_filter and not fnmatch.fnmatch(p.name, glob_filter):
             continue
-        results.extend(_grep_file(p, p.relative_to(root), regex))
+        results.extend(_grep_file(p, p.relative_to(root).as_posix(), regex))
         if len(results) >= MAX_GREP_RESULTS:
             break
 

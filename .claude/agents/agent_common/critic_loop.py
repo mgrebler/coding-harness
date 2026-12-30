@@ -349,7 +349,7 @@ async def _run_gate_for_iteration(
             break
         except rstate.GateSchemaError as e:
             invalid = path.with_suffix(".invalid")
-            path.rename(invalid)
+            path.replace(invalid)
             log(
                 f"ERROR: {gate.label} (iteration {iteration}) result file {e} — moved to {invalid}."
             )

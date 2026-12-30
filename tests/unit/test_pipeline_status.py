@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / ".claude/agents"))
 from agent_common import pipeline_status
+from agent_common.git import bash_executable
 
 REPO = Path(__file__).parent.parent.parent
 
@@ -108,6 +109,11 @@ class TestRender(_ProjectCase):
     def test_dead_process_is_stopped(self):
         self._log(_entry("implement", "CI checks", pid=DEAD_PID))
         self.assertIn("implement ✗ stopped at CI checks", self._render())
+
+    def test_dead_process_reported_as_generic_oserror_is_stopped(self):
+        self._log(_entry("implement", "CI checks", pid=DEAD_PID))
+        with patch("os.kill", side_effect=OSError(22, "The parameter is incorrect")):
+            self.assertIn("implement ✗ stopped at CI checks", self._render())
 
     def test_escalated_and_paused_are_terminal(self):
         self._log(
@@ -212,11 +218,14 @@ class TestScript(_ProjectCase):
     def test_renders_current_branch_of_installed_project(self):
         script = self.project / ".claude/agents/agent_common/pipeline_status.py"
         script.parent.mkdir(parents=True)
-        script.write_text((REPO / ".claude/agents/agent_common/pipeline_status.py").read_text())
+        script.write_text(
+            (REPO / ".claude/agents/agent_common/pipeline_status.py").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
         subprocess.run(["git", "-C", str(self.project), "init", "-q", "-b", "012-foo"], check=True)
         self._complete("ch-1-plan")
         result = subprocess.run(
-            ["bash", "-c", pipeline_status.STATUS_LINE["command"]],
+            [bash_executable(), "-c", pipeline_status.STATUS_LINE["command"]],
             input='{"session_id": "x"}',
             capture_output=True,
             text=True,

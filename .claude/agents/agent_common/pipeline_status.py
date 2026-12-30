@@ -88,7 +88,9 @@ def _last_entries(spec_dir: Path) -> dict[str, dict]:
 def _disabled_stages(project_dir: Path) -> set[str]:
     # Mirrors ollama.is_stage_enabled, which can't be imported here (not stdlib-only).
     try:
-        stages = json.loads((project_dir / ".specify/pipeline.json").read_text()).get("stages")
+        stages = json.loads(
+            (project_dir / ".specify/pipeline.json").read_text(encoding="utf-8")
+        ).get("stages")
     except (OSError, json.JSONDecodeError, AttributeError):
         stages = None
     if not isinstance(stages, dict):
@@ -111,6 +113,9 @@ def _alive(pid) -> bool:
         return False
     except PermissionError:
         return True
+    except OSError:
+        # Windows raises a generic OSError (WinError 87) for a dead PID, not ProcessLookupError.
+        return False
     return True
 
 
