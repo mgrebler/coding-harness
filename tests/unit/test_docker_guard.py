@@ -12,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / ".claude/agents"))
 from agent_common import docker_guard
+from agent_common.git import bash_executable
 
 SCRIPT = Path(docker_guard.__file__)
 
@@ -141,7 +142,7 @@ class TestInstall(unittest.TestCase):
     def test_hook_command_is_a_no_op_when_script_is_missing(self):
         command = docker_guard.HOOK["command"]
         result = subprocess.run(
-            ["bash", "-c", command],
+            [bash_executable(), "-c", command],
             input="{}",
             text=True,
             env={"CLAUDE_PROJECT_DIR": str(self.path.parent)},

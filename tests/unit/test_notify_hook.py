@@ -14,6 +14,7 @@ from unittest.mock import patch
 REPO = Path(__file__).parent.parent.parent
 sys.path.insert(0, str(REPO / ".claude/agents"))
 from agent_common import docker_guard  # noqa: E402
+from agent_common.git import bash_executable  # noqa: E402
 
 SCRIPT = REPO / ".claude/hooks/notify.py"
 _spec = importlib.util.spec_from_file_location("notify_hook", SCRIPT)
@@ -175,7 +176,7 @@ class TestInstall(unittest.TestCase):
     def test_install_sh_ships_the_hook(self):
         target = Path(self.tmp.name)
         result = subprocess.run(
-            ["bash", str(REPO / "install.sh"), str(target)],
+            [bash_executable(), str(REPO / "install.sh"), str(target)],
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,

@@ -266,7 +266,7 @@ class TestMcpServer(unittest.TestCase):
         args = server["args"]
         self.assertIn(f"@playwright/mcp@{va.PLAYWRIGHT_MCP_VERSION}", args)
         self.assertIn("--allowed-origins=https://p.example;https://auth.example", args)
-        self.assertIn("--storage-state=/s.json", args)
+        self.assertIn(f"--storage-state={Path('/s.json')}", args)
         self.assertIn("--browser=chromium", args)
 
     def test_confined_to_run_dir_without_credentials(self):
@@ -276,7 +276,7 @@ class TestMcpServer(unittest.TestCase):
             server = va.mcp_server({}, "https://p.example", Path("/s.json"), Path("/run"))
         self.assertEqual(server["command"], "env")
         args = server["args"]
-        self.assertEqual(args[:3], ["-i", "-C", "/run"])
+        self.assertEqual(args[:3], ["-i", "-C", str(Path("/run").resolve())])
         self.assertEqual(
             args[3 : args.index("npx")], ["PATH=/bin", "HOME=/h", "npm_config_cache=/c"]
         )
