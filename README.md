@@ -175,6 +175,13 @@ Review the code changes and verify CI passes locally. Then:
 
 ### Step 6 — Review the documentation
 
+`docs/` has two readers. Everything outside `docs/maintainer/` is written for the product's end
+user, as `.specify/memory/product-context.md` describes them, and the stage treats it as publishable
+on the public internet: no infrastructure, vendor services, env vars, AI model names, costs, alarms
+or staff workflows, and no links into or mentions of `maintainer/`. Anything the end user never sees
+or acts on goes in `maintainer/`, which is never published. A docs site can therefore publish
+`docs/` minus `maintainer/` as it stands.
+
 Review the changes under `docs/`. Then open a PR — or, if the project has deployed validation
 enabled (see § Deployed Validation), run:
 

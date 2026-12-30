@@ -22,6 +22,7 @@ from agent_common.files import (
     read_changed_source_files,
     read_directory_tree,
     read_feature_files,
+    read_memory,
     read_required,
 )
 from agent_common.git import get_changed_files, uncommitted_diff
@@ -29,10 +30,39 @@ from agent_common.ollama import run_local_critic_cli
 
 CRITIC_RESULT_PREFIX = "ch-5-docs-critic-result"
 
+# The one statement of who each part of docs/ is for. The docs agent writes to
+# it and the critic checks against it. It lives here, not in the project-owned
+# documentation-principles.md, because install.sh never updates that file:
+# sprognoggin's docs site publishes everything outside maintainer/, and the
+# agent kept writing data models, infrastructure, AI model names, costs and
+# staff workflows into reference/ until two cleanup commits moved them out.
+PUBLIC_DOCS_CONTRACT = """\
+Everything under docs/ outside maintainer/ may be published on the public internet, for anyone
+to read. maintainer/ is private, for the people who build and run the product.
+
+Decide the reader BEFORE the Diátaxis category. For each piece of shipped behaviour ask: would the
+product's end user, as PRODUCT CONTEXT describes them, see it or act on it?
+- No → maintainer/. A feature with no change the end user can see (infrastructure, CI,
+  observability, evaluation, data model, admin or staff tools) is documented entirely in
+  maintainer/, however capability-like it is.
+- Yes → the public tree, in its Diátaxis category, saying what the user sees, does and the limits
+  they hit, in plain language. How it works inside goes in maintainer/<capability-slug>-internals.md.
+  maintainer/ is a flat folder.
+
+A public page never contains: names of infrastructure, cloud or vendor services, queues, tables,
+buckets or functions; environment variables or config keys; AI model names; internal costs;
+alarms, logs or dashboards; staff/admin tools and workflows; detection or security-mechanism
+internals beyond what the user experiences; source file paths; spec/plan/task IDs.
+
+Links: a public page never links into maintainer/ and never contains the text "maintainer/",
+not even in a code block. Maintainer pages may link to public pages. index.md lists maintainer
+pages last, as plain link lines under no heading: a docs site drops those lines."""
+
 
 def build_docs_critic_prompt(
     constitution: str,
     documentation_principles: str,
+    product_context: str,
     spec: str,
     plan: str,
     tasks: str,
@@ -115,6 +145,9 @@ Inputs already loaded for you:
 --- DOCUMENTATION PRINCIPLES ---
 {documentation_principles}
 
+--- PRODUCT CONTEXT (who the end user is) ---
+{product_context}
+
 --- SPEC ---
 {spec}
 
@@ -130,6 +163,9 @@ Inputs already loaded for you:
 
 {file_input}
 
+--- PUBLIC DOCS CONTRACT (applies whatever DOCUMENTATION PRINCIPLES says) ---
+{PUBLIC_DOCS_CONTRACT}
+
 Validate against ALL rules in the embedded DOCUMENTATION PRINCIPLES document above — it is the
 authoritative source for docs/ structure (the Diátaxis category taxonomy: tutorials/, how-to/,
 reference/, explanation/, maintainer/), placement rules, and automatic FAIL conditions. This
@@ -139,8 +175,10 @@ than assuming the number lines up.
 
 Harness process checks (apply in addition to DOCUMENTATION PRINCIPLES):
 
-§D1 Correct Placement [BLOCKING]: new/changed content lives in the Diátaxis-appropriate category
-per the Placement rules — e.g. a task-oriented "how do I..." guide is not buried inside reference/.
+§D1 Correct Placement [BLOCKING]: new/changed content is in the right tree for its reader per the
+PUBLIC DOCS CONTRACT (content the end user never sees or acts on is in maintainer/), and public
+content is in its Diátaxis category — e.g. a task-oriented "how do I..." guide is not buried
+inside reference/.
 
 §D2 Merge Accuracy [BLOCKING]: every capability this feature added or changed (per spec.md and the
 shipped diff) has a corresponding new-or-updated file in the CANDIDATE tree; nothing in the
@@ -148,7 +186,8 @@ CANDIDATE tree describes behaviour absent from the shipped diff/spec (hallucinat
 
 §D3 No Regression vs. Baseline [BLOCKING]: every deletion or rewrite in the BASELINE DIFF is
 traceable to this feature's diff — no committed docs/ file this feature did not need to touch was
-changed, and none was silently dropped.
+changed, and none was silently dropped. Removing a link into maintainer/ or the text "maintainer/"
+from a public page is a required fix, not a regression.
 
 §D4 Internal Consistency [BLOCKING]: no two files in the CANDIDATE tree describe the same
 capability with contradictory details.
@@ -156,15 +195,14 @@ capability with contradictory details.
 §D5 Staleness [BLOCKING]: no file in the CANDIDATE tree references functionality this feature
 removed or renamed, per the shipped diff.
 
-§D6 Cross-Audience Leakage [BLOCKING]: no internal spec/plan/task IDs (e.g. "T004", "FR-001"),
-internal file paths (e.g. "specs/001-feature/tasks.md"), or maintainer-only operational detail
-appear outside maintainer/. Read every sentence of every user-facing file, not just headings and
-the first paragraph — this kind of leak is often a single throwaway sentence tacked onto the end
-of an otherwise-clean file (e.g. "Implemented per task T004 — see the paired T003 test task for
-the red-state assertion this satisfies"), not something visible from skimming structure alone.
+§D6 Public Safety [BLOCKING]: no public file this run added or changed (everything outside
+maintainer/) contains anything the PUBLIC DOCS CONTRACT keeps off public pages, or links into or
+mentions maintainer/. Read every sentence of every such file, not just headings and the first
+paragraph — a leak is often a single throwaway sentence (an env var, a queue name, "see the
+maintainer runbook", "Implemented per task T004") in an otherwise-clean page.
 
 §D7 Structural Completeness [BLOCKING]: index.md links to every top-level file that should be
-discoverable; no orphaned files; no dated/changelog-style entries anywhere in the tree.
+discoverable (maintainer pages through its trailing, heading-less link lines); no orphaned files; no dated/changelog-style entries anywhere in the tree.
 
 Evidence standard — before adding any item to the violations array you MUST:
 - Quote the exact file path and line(s) (or lack thereof) that constitute the violation, and name
@@ -229,6 +267,7 @@ def main():
         return build_docs_critic_prompt(
             constitution,
             documentation_principles,
+            read_memory("product-context"),
             spec,
             plan,
             tasks,

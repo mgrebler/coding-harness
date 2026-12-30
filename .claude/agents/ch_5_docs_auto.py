@@ -39,7 +39,7 @@ import json
 import sys
 from pathlib import Path
 
-from ch_5_docs_critic import build_docs_critic_prompt
+from ch_5_docs_critic import PUBLIC_DOCS_CONTRACT, build_docs_critic_prompt
 from claude_agent_sdk import AgentDefinition
 
 from agent_common import git, local_agent_loop, ollama, pipeline_status
@@ -59,8 +59,10 @@ from agent_common.files import (
     MEMORY_DIR,
     feature_constitution,
     read_file,
+    read_memory,
     require_spec_files,
 )
+from agent_common.preflight_checks import public_docs_violations
 from agent_common.resume_state import (
     apply_escalation_review,
     load_prior_violations,
@@ -92,6 +94,7 @@ def _is_own_output(path: str, spec_dir: Path) -> bool:
 def docs_agent_definition(
     constitution: str,
     documentation_principles: str,
+    product_context: str,
     spec: str,
     plan: str,
     tasks: str,
@@ -114,6 +117,12 @@ Inputs already loaded for you:
 --- DOCUMENTATION PRINCIPLES ---
 {documentation_principles}
 
+--- PRODUCT CONTEXT (who the end user is) ---
+{product_context}
+
+--- PUBLIC DOCS CONTRACT (applies whatever DOCUMENTATION PRINCIPLES says) ---
+{PUBLIC_DOCS_CONTRACT}
+
 --- SPEC ---
 {spec}
 
@@ -131,12 +140,13 @@ Process:
    reference/, explanation/, and maintainer/ folders, populated from this feature's shipped
    behaviour and anything else already implemented in the codebase. Do not document aspirational
    spec content that wasn't actually shipped.
-3. If docs/ already exists, read every file in it, then merge this feature's shipped behaviour in:
+3. If docs/ already exists, read every file in it, then merge this feature's shipped behaviour in.
+   First sort it by reader per the PUBLIC DOCS CONTRACT: what the end user never sees or acts on
+   -> maintainer/. Then place the end user's part by Diátaxis category:
    - New/changed capability -> add or revise the matching reference/<capability-slug>.md
-   - New end-to-end user-facing workflow -> add how-to/<task-slug>.md
+   - New end-to-end workflow -> add how-to/<task-slug>.md
    - Genuinely new cross-cutting concept -> add/revise an explanation/ file
-   - New onboarding-relevant capability that changes first use -> revise tutorials/
-   - Operationally-relevant, non-user-facing detail -> maintainer/
+   - New capability that changes first use -> revise tutorials/
    - Removed/replaced functionality -> delete or rewrite the affected file(s); do not leave stubs
    - Update index.md's links whenever a new top-level file is added
    Leave every file this feature didn't touch exactly as it was.
@@ -151,6 +161,36 @@ You do not touch code, specs, plans, or tasks. Your only output is docs/.
 """,
         tools=["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
     )
+
+
+async def fix_public_docs(feature: str, docs_agent) -> None:
+    """Links into maintainer/ and the text "maintainer/" on public pages are
+    mechanical to find and fix, so they go straight back to the docs agent
+    (up to 2 attempts) instead of costing a critic iteration. The critic's
+    §D6 reports anything left."""
+    max_attempts = 2
+    for attempt in range(1, max_attempts + 1):
+        violations = public_docs_violations(DOCS_DIR)
+        if not violations:
+            return
+        log(
+            f"Public-docs check found {len(violations)} line(s) pointing into maintainer/ "
+            f"(attempt {attempt}/{max_attempts}) — sending them back to the docs agent..."
+        )
+        pipeline_status.step("fixing public docs", attempt, max_attempts)
+        user_prompt = (
+            f"These public docs/ lines for feature {feature} break the PUBLIC DOCS CONTRACT. "
+            "Remove each link into maintainer/ and each mention of it, rewording the sentence so it "
+            "reads well for the end user (or moving the detail into the maintainer page it pointed "
+            "at). Change nothing else:\n\n" + "\n".join(violations)
+        )
+        await local_agent_loop.run_agent(log, "docs", "docs-agent", docs_agent, user_prompt)
+    remaining = public_docs_violations(DOCS_DIR)
+    if remaining:
+        log(
+            f"Public-docs check still finds {len(remaining)} line(s) after {max_attempts} "
+            "attempts — the docs critic will report them."
+        )
 
 
 async def run(feature: str):
@@ -176,9 +216,21 @@ async def run(feature: str):
     constitution = feature_constitution(spec_dir)
     agents_constitution = ollama.agent_constitution("docs", spec_dir)
     documentation_principles = read_file(MEMORY_DIR / "documentation-principles.md")
+    product_context = read_memory("product-context")
     spec = read_file(spec_dir / "spec.md")
     plan = read_file(spec_dir / "plan.md")
     tasks = read_file(spec_dir / "tasks.md")
+
+    def docs_agent(model: str | None) -> AgentDefinition:
+        return docs_agent_definition(
+            agents_constitution,
+            documentation_principles,
+            product_context,
+            spec,
+            plan,
+            tasks,
+            model=model,
+        )
 
     budget = apply_escalation_review(
         spec_dir, "ch-5-docs-critic-escalation-review.md", RESULT_PREFIX, 3, log
@@ -192,15 +244,14 @@ async def run(feature: str):
             log,
             "docs",
             "docs-agent",
-            lambda model: docs_agent_definition(
-                agents_constitution, documentation_principles, spec, plan, tasks, model=model
-            ),
+            docs_agent,
             user_prompt,
         )
 
         if not DOCS_DIR.exists():
             log("ERROR: docs agent did not produce docs/. Aborting.")
             sys.exit(1)
+        await fix_public_docs(feature, docs_agent)
 
     if finish_if_already_passing(
         log,
@@ -231,11 +282,10 @@ async def run(feature: str):
             log,
             "docs",
             "docs-agent",
-            lambda model: docs_agent_definition(
-                agents_constitution, documentation_principles, spec, plan, tasks, model=model
-            ),
+            docs_agent,
             user_prompt,
         )
+        await fix_public_docs(feature, docs_agent)
 
     async def on_pass(result: dict) -> None:
         finish_stage(
@@ -269,6 +319,7 @@ async def run(feature: str):
                 build_docs_critic_prompt(
                     constitution,
                     documentation_principles,
+                    product_context,
                     spec,
                     plan,
                     tasks,
@@ -280,6 +331,7 @@ async def run(feature: str):
             context=lambda: [
                 ("CONSTITUTION", constitution),
                 ("DOCUMENTATION PRINCIPLES", documentation_principles),
+                ("PRODUCT CONTEXT", product_context),
                 ("SPEC", spec),
                 ("PLAN", plan),
                 ("TASKS", tasks),

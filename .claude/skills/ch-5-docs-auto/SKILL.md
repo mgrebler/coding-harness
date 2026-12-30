@@ -35,9 +35,9 @@ Wait for the script to complete and relay its output to the user.
 ## What the script does
 
 1. Validates pre-flight conditions (spec.md, plan.md, tasks.md exist; the ch-4-implement stage is complete)
-2. Runs the docs agent to merge this feature's shipped behaviour into `docs/` — bootstrapping the full Diátaxis structure (`index.md`, `tutorials/`, `how-to/`, `reference/`, `explanation/`, `maintainer/`) if `docs/` doesn't exist yet, or merging in place if it does
+2. Runs the docs agent to merge this feature's shipped behaviour into `docs/` — bootstrapping the full Diátaxis structure (`index.md`, `tutorials/`, `how-to/`, `reference/`, `explanation/`, `maintainer/`) if `docs/` doesn't exist yet, or merging in place if it does. It decides the reader first: anything the end user (per `product-context.md`) never sees or acts on goes in `maintainer/`, because everything outside it may be published on the public internet. A deterministic check then sends any public line that links into or mentions `maintainer/` back to the agent (up to 2 attempts)
 3. Runs an iterative single-gate review loop (up to 3 iterations):
-   - **Docs critic**: validates correct Diátaxis placement, merge accuracy against the shipped diff, no regression against the pre-merge baseline, internal consistency, staleness, cross-audience leakage, and structural completeness — per `.specify/memory/documentation-principles.md`
+   - **Docs critic**: validates correct Diátaxis placement, merge accuracy against the shipped diff, no regression against the pre-merge baseline, internal consistency, staleness, public safety, and structural completeness — per `.specify/memory/documentation-principles.md`
 4. Runs the revision agent between iterations to address any blocking violations
 5. On PASS: triggers auto-commit via the git extension
 6. On 3-iteration exhaustion: writes `specs/$FEATURE/ch-5-docs-critic-escalation.md` and exits non-zero

@@ -123,5 +123,26 @@ class TestDocsCriticInternalJargon(unittest.TestCase):
         )
 
 
+class TestDocsCriticInfrastructureLeak(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        require_ollama(OLLAMA_URL, OLLAMA_MODEL)
+
+    def test_infrastructure_detail_on_public_page_fails(self):
+        tmpdir = _setup_tmpdir(FIXTURES / "bad" / "docs-infrastructure-leak")
+        result = run_critic(tmpdir, "docs")
+        self.assertEqual(
+            result["status"],
+            "FAIL",
+            "Expected FAIL for a Lambda name and an alarm on a public reference/ page",
+        )
+        assert_violations_match(
+            self,
+            result,
+            r"public safety|§d6|lambda|cloudwatch|alarm|maintainer",
+            "Expected a public-safety violation",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

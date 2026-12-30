@@ -59,7 +59,17 @@ principle).
 ## Generate
 
 Read `.specify/memory/documentation-principles.md` in full and follow its taxonomy and placement
-rules exactly — do not restate a remembered or possibly-stale copy of them. In outline, build:
+rules exactly — do not restate a remembered or possibly-stale copy of them.
+
+Decide the reader before the category. Everything outside `maintainer/` may be published on the
+public internet. Anything the end user (per `.specify/memory/product-context.md`) never sees or
+acts on goes in `maintainer/`. That includes infrastructure, CI, observability, the data model,
+evaluation tooling, admin/staff tools, and how each capability works inside
+(`maintainer/<capability-slug>-internals.md`). A public page never names infrastructure or vendor
+services, queues, tables, env vars or config keys, AI models, internal costs, alarms or logs, or
+staff workflows. It never links into `maintainer/` or contains the text `maintainer/`.
+
+In outline, build:
 
 ```
 docs/
@@ -71,15 +81,14 @@ docs/
   maintainer/
 ```
 
-- `index.md` — what the product is, linking into every top-level file below it.
-- `reference/` — one file per capability/domain actually found in the survey step. This is
-  normally where most of the content lands.
+- `index.md` — what the product is, linking into every top-level file below it. Maintainer
+  pages go last, as plain link lines under no heading.
+- `reference/` — one file per user-facing capability/domain actually found in the survey step.
 - `how-to/` — one file per distinct end-to-end user-facing workflow the survey turned up.
 - `explanation/` — only for genuinely cross-cutting concepts a user would need to understand; skip
   this folder entirely (just don't create files in it) if nothing in the survey warrants it.
 - `tutorials/` — only if there's a clear first-use / getting-started path; skip otherwise.
-- `maintainer/` — operational/internal detail (deployment, internal architecture notes) that
-  isn't meant for end users of the product.
+- `maintainer/` — a flat folder for everything the end user never sees or acts on, as above.
 
 Document only what the survey step actually found implemented. Never invent capabilities, and
 never document something a spec or README describes as planned/aspirational if the code doesn't

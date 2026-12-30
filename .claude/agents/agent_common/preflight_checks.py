@@ -17,6 +17,7 @@ gate on them directly:
   core dump that a critic only caught after the fact.
 """
 
+import posixpath
 import re
 import subprocess
 from pathlib import Path
@@ -576,3 +577,55 @@ def wholly_skipped_test_files(output: str) -> list[str]:
     Postgres-backed tests for want of DATABASE_URL and reported PASS while one
     of them was failing."""
     return sorted({m.group(1) for m in _WHOLLY_SKIPPED_FILE_RE.finditer(output)})
+
+
+MAINTAINER_DIR = "maintainer"
+_MAINTAINER_TEXT = f"{MAINTAINER_DIR}/"
+_MD_LINK_TARGET_RE = re.compile(r"\]\(\s*<?([^)\s>]+)")
+_MD_REF_DEF_RE = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s|$)")
+_HTML_LINK_RE = re.compile(r"\b(?:href|src)\s*=\s*[\"']([^\"']*)[\"']")
+_URL_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*:", re.IGNORECASE)
+
+
+def _links_into_maintainer(page: str, line: str) -> bool:
+    targets = [m.group(1) for m in _MD_LINK_TARGET_RE.finditer(line)]
+    targets += [m.group(1) for m in _HTML_LINK_RE.finditer(line)]
+    ref = _MD_REF_DEF_RE.match(line)
+    if ref:
+        targets.append(ref.group(1))
+    for target in targets:
+        path = re.sub(r"[?#].*$", "", target)
+        if not path or _URL_SCHEME_RE.match(path) or path.startswith("//"):
+            continue
+        joined = path[1:] if path.startswith("/") else posixpath.join(posixpath.dirname(page), path)
+        resolved = posixpath.normpath(joined)
+        if resolved == MAINTAINER_DIR or resolved.startswith(_MAINTAINER_TEXT):
+            return True
+    return False
+
+
+def public_docs_violations(docs_dir: Path) -> list[str]:
+    """Lines in docs/ outside maintainer/ that a docs site publishing that tree
+    rejects: a link into maintainer/ from any page but index.md (the site drops
+    index.md's maintainer link lines), and the text "maintainer/" anywhere else,
+    code blocks included, since the site's post-build guard searches the built
+    pages for it. sprognoggin's docs site failed on 15 such pages at once."""
+    if not docs_dir.is_dir():
+        return []
+    violations = []
+    for path in sorted(docs_dir.rglob("*.md")):
+        page = path.relative_to(docs_dir).as_posix()
+        if page.startswith(_MAINTAINER_TEXT):
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            links_in = _links_into_maintainer(page, line)
+            if page == "index.md" and links_in:
+                continue
+            if links_in:
+                problem = "links into maintainer/, which is never published"
+            elif _MAINTAINER_TEXT in line:
+                problem = 'mentions "maintainer/" on a public page'
+            else:
+                continue
+            violations.append(f"  docs/{page}:{number}: {line.strip()[:120]} ← {problem}")
+    return violations
