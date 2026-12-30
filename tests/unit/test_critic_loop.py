@@ -204,7 +204,10 @@ class TestWriteEscalation(unittest.TestCase):
                     spec_dir, "foo", "x-escalation.md", "x", [], 3, "T", "S", "A",
                     log_fn=lambda _m: None,
                 )  # fmt: skip
-            self.assertIn(f"{spec_dir}/assumptions.md", (spec_dir / "x-escalation.md").read_text())
+            self.assertIn(
+                f"{spec_dir}/assumptions.md",
+                (spec_dir / "x-escalation.md").read_text(encoding="utf-8"),
+            )
 
 
 def _write_result(spec_dir, prefix, iteration, status, **extra):
@@ -287,7 +290,7 @@ class TestRunSingleGateLoop(unittest.IsolatedAsyncioTestCase):
                     escalation_kwargs={},
                 )
 
-            lines = (spec_dir / pipeline_status.LOG_NAME).read_text().splitlines()
+            lines = (spec_dir / pipeline_status.LOG_NAME).read_text(encoding="utf-8").splitlines()
             steps = [
                 (e["step"], e["iteration"], e["max_iterations"]) for e in map(json.loads, lines)
             ]
@@ -479,7 +482,7 @@ class TestRunSingleGateLoop(unittest.IsolatedAsyncioTestCase):
                     escalation_kwargs={},
                 )
 
-            followup = (spec_dir / "FOLLOWUP-non-blocking-concerns.md").read_text()
+            followup = (spec_dir / "FOLLOWUP-non-blocking-concerns.md").read_text(encoding="utf-8")
             self.assertIn("Update research.md §12", followup)
 
     async def test_revision_that_changes_nothing_is_retried_with_a_guard_violation(self):

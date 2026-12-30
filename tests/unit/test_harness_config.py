@@ -5,6 +5,7 @@ throwaway git repo."""
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +13,8 @@ from pathlib import Path
 REPO = Path(__file__).parent.parent.parent
 AGENTS_DIR = REPO / ".claude/agents"
 GIT_EXT_DIR = REPO / ".specify/extensions/git"
+sys.path.insert(0, str(AGENTS_DIR))
+from agent_common.git import bash_executable  # noqa: E402
 
 
 def _commit_events_used_by_stage_scripts() -> set[str]:
@@ -76,7 +79,7 @@ class TestStageCommitEventsAreEnabled(unittest.TestCase):
 
     def _auto_commit(self, event: str) -> subprocess.CompletedProcess:
         return subprocess.run(
-            ["bash", ".specify/extensions/git/scripts/bash/auto-commit.sh", event],
+            [bash_executable(), ".specify/extensions/git/scripts/bash/auto-commit.sh", event],
             cwd=self.repo,
             capture_output=True,
             text=True,
@@ -157,7 +160,7 @@ class TestInstalledGitignore(unittest.TestCase):
             subprocess.run([*git, "commit", "-qm", "init"], check=True)
 
             result = subprocess.run(
-                ["bash", str(REPO / "install.sh"), d],
+                [bash_executable(), str(REPO / "install.sh"), d],
                 capture_output=True,
                 text=True,
                 stdin=subprocess.DEVNULL,
